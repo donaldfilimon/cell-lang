@@ -909,7 +909,7 @@ pub const Checker = struct {
 
         const yields_bool = switch (op) {
             .eq, .ne, .lt, .le, .gt, .ge, .and_op, .or_op => true,
-            .add, .sub, .mul, .div, .bit_and, .bit_or, .bit_xor, .shl, .shr => false,
+            .add, .sub, .mul, .div, .rem, .bit_and, .bit_or, .bit_xor, .shl, .shr => false,
         };
         if (left.isUnknown() or right.isUnknown()) {
             return if (yields_bool) types.t_bool else types.t_unknown;
@@ -969,7 +969,7 @@ pub const Checker = struct {
                 }
                 return left;
             },
-            .add, .sub, .mul, .div => {
+            .add, .sub, .mul, .div, .rem => {
                 if (!types.compatible(left, right)) {
                     try self.opMismatch(span, op, left, right);
                     return types.t_unknown;
@@ -981,6 +981,13 @@ pub const Checker = struct {
                         .{ opText(op), try self.typeName(left), try self.typeName(right) },
                     );
                     return types.t_unknown;
+                }
+                if (op == .rem and left.integerBits() == null) {
+                    try self.errf(span, "operator '%' requires integer operands, found {s} and {s}", .{ try self.typeName(left), try self.typeName(right) });
+                    return types.t_unknown;
+                }
+                if ((op == .div or op == .rem) and left.integerBits() != null and isZeroLiteral(b.right)) {
+                    try self.errf(b.right.span, "integer division by zero", .{});
                 }
                 return left;
             },
@@ -1379,12 +1386,22 @@ pub const Checker = struct {
         try self.diagnostics.err(self.allocator, span, msg);
     }
 
+    fn isZeroLiteral(e: *const ast.Expr) bool {
+        return switch (e.kind) {
+            .int => |value| value == 0,
+            .annotated => |a| isZeroLiteral(a.value),
+            .unary => |u| u.op == .neg and isZeroLiteral(u.operand),
+            else => false,
+        };
+    }
+
     fn opText(op: ast.BinaryOp) []const u8 {
         return switch (op) {
             .add => "+",
             .sub => "-",
             .mul => "*",
             .div => "/",
+            .rem => "%",
             .eq => "==",
             .ne => "!=",
             .lt => "<",
@@ -2676,5 +2693,24 @@ test "bitwise literals adopt peer integer width without implicit narrowing" {
         defer bad.deinit();
         try bad.check(source);
         try std.testing.expect(bad.checker.diagnostics.hasErrors());
+    }
+}
+
+test "integer division and remainder refuse a literal zero and noninteger remainders" {
+    var good = TestModule.init();
+    defer good.deinit();
+    try good.check("pub fn f(copy a: Int, copy b: Int) -> Int { return a % b + a / 2 } pub fn g(copy x: Float) -> Float { return x / 0.0 }");
+    try good.expectClean();
+    inline for (.{
+        .{ "pub fn f(copy a: Int) { a / 0 }", "integer division by zero" },
+        .{ "pub fn f(copy a: Int) { a % -0 }", "integer division by zero" },
+        .{ "pub fn f(copy x: Float) { x % 2.0 }", "operator '%' requires integer operands, found Float and Float" },
+        .{ "pub fn f(copy a: Int, copy b: UInt8) { a % b }", "operator '%' cannot be applied to Int and UInt8" },
+    }) |case| {
+        var module = TestModule.init();
+        defer module.deinit();
+        try module.check(case[0]);
+        try module.expectCount(1);
+        try std.testing.expectEqualStrings(case[1], module.checker.diagnostics.list.items[0].message);
     }
 }

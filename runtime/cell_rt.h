@@ -593,6 +593,13 @@ void cell_panic(cell_str_t msg);
 uint64_t cell_bits_shl(uint64_t value, uint64_t count, uint32_t width);
 uint64_t cell_bits_shr(uint64_t value, uint64_t count, uint32_t width, bool is_signed);
 
+/* Checked integer division, truncating toward zero. Operands and results are
+ * bit patterns masked to width (8, 16, 32 or 64). A zero divisor panics, and
+ * so does the signed quotient MIN / -1, which width cannot represent. The
+ * remainder takes the dividend's sign, and MIN % -1 is 0. */
+uint64_t cell_int_div(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
+uint64_t cell_int_rem(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
+
 
 /* ------------------------------------------------------------------------ */
 /* Bridge probes. ABI frozen: src/main.zig externs both.                     */

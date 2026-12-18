@@ -556,3 +556,47 @@ uint64_t cell_bits_shr(uint64_t value, uint64_t count, uint32_t width, bool is_s
         result |= mask ^ (mask >> count);
     return result & mask;
 }
+
+/* ------------------------------------------------------------------------ */
+/* Checked integer division                                                  */
+/* ------------------------------------------------------------------------ */
+
+static uint64_t cell_div_mask(uint64_t right, uint32_t width) {
+    if (width != 8 && width != 16 && width != 32 && width != 64)
+        cell_panic(cell_str_from_cstr("integer division: invalid width"));
+    const uint64_t mask = width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - UINT64_C(1);
+    if ((right & mask) == 0)
+        cell_panic(cell_str_from_cstr("integer division by zero"));
+    return mask;
+}
+
+/* Two's complement magnitude of a masked value, or its negation. Unsigned
+ * arithmetic only, so MIN needs no special case. */
+static uint64_t cell_negate_if(bool negate, uint64_t value, uint64_t mask) {
+    return (negate ? UINT64_C(0) - value : value) & mask;
+}
+
+uint64_t cell_int_div(uint64_t left, uint64_t right, uint32_t width, bool is_signed) {
+    const uint64_t mask = cell_div_mask(right, width);
+    const uint64_t sign = UINT64_C(1) << (width - 1);
+    left &= mask;
+    right &= mask;
+    if (!is_signed) return left / right;
+    if (left == sign && right == mask)
+        cell_panic(cell_str_from_cstr("integer division: result out of range"));
+    const bool left_negative = (left & sign) != 0;
+    const bool right_negative = (right & sign) != 0;
+    const uint64_t quotient = cell_negate_if(left_negative, left, mask) / cell_negate_if(right_negative, right, mask);
+    return cell_negate_if(left_negative != right_negative, quotient, mask);
+}
+
+uint64_t cell_int_rem(uint64_t left, uint64_t right, uint32_t width, bool is_signed) {
+    const uint64_t mask = cell_div_mask(right, width);
+    const uint64_t sign = UINT64_C(1) << (width - 1);
+    left &= mask;
+    right &= mask;
+    if (!is_signed) return left % right;
+    const bool left_negative = (left & sign) != 0;
+    const uint64_t remainder = cell_negate_if(left_negative, left, mask) % cell_negate_if((right & sign) != 0, right, mask);
+    return cell_negate_if(left_negative, remainder, mask);
+}

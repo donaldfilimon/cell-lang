@@ -620,6 +620,11 @@ pub fn integerInfo(ty: CType) ?struct { bits: u7, signed: bool } {
 }
 
 /// Only literal syntax receives peer integer width; typed operands retain theirs.
+pub fn positiveIntegerLiteral(e: *const ast.Expr) bool {
+    const inner = unwrapAnnotated(e);
+    return inner.kind == .int and inner.kind.int > 0;
+}
+
 pub fn integerLiteral(e: *const ast.Expr) bool {
     const inner = unwrapAnnotated(e);
     return switch (inner.kind) {

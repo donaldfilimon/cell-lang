@@ -1066,18 +1066,20 @@ const Emitter = struct {
         const right = try self.emitExpr(right_e);
         if (right.isNone()) return right;
         if (op == .shl or op == .shr) return self.emitCheckedShift(op, left_e, right_e, left, right);
+        if (hir.needsCheckedDivision(op, left_e, right_e)) return self.emitCheckedDivision(op, left_e, right_e, left, right);
 
         const float = isFloat(left.ty);
         const unsigned = left_e.ty.isUnsigned();
 
         const s = try self.nextSsa();
         switch (op) {
-            .add, .sub, .mul, .div, .bit_and, .bit_or, .bit_xor => {
+            .add, .sub, .mul, .div, .rem, .bit_and, .bit_or, .bit_xor => {
                 const mnemonic: []const u8 = switch (op) {
                     .add => if (float) "arith.addf" else "arith.addi",
                     .sub => if (float) "arith.subf" else "arith.subi",
                     .mul => if (float) "arith.mulf" else "arith.muli",
                     .div => if (float) "arith.divf" else if (unsigned) "arith.divui" else "arith.divsi",
+                    .rem => if (unsigned) "arith.remui" else "arith.remsi",
                     .bit_and => "arith.andi",
                     .bit_or => "arith.ori",
                     .bit_xor => "arith.xori",
@@ -1149,6 +1151,28 @@ const Emitter = struct {
         if (width == 64) return .{ .text = shifted, .ty = left.ty };
         const narrowed = try self.nextSsa();
         try self.line("{s} = arith.trunci {s} : i64 to {s}", .{ narrowed, shifted, left.ty });
+        return .{ .text = narrowed, .ty = left.ty };
+    }
+
+    /// `arith.divsi`/`remsi` by zero and MIN / -1 are undefined, so the
+    /// runtime divides and panics instead.
+    fn emitCheckedDivision(self: *Emitter, op: ast.BinaryOp, left_e: *const hir.Expr, right_e: *const hir.Expr, left: Value, right: Value) EmitError!Value {
+        if (!try self.fits(right_e.span, right.ty, left.ty, "an integer divisor")) return Value.none;
+        const width = hir.integerBitWidth(left_e.ty).?;
+        const signed = !left_e.ty.isUnsigned();
+        const dividend = try self.widenShiftInteger(left, signed);
+        const divisor = try self.widenShiftInteger(right, signed);
+        const width_value = try self.nextSsa();
+        try self.line("{s} = arith.constant {d} : i32", .{ width_value, width });
+        const signed_value = try self.nextSsa();
+        try self.line("{s} = arith.constant {d} : i1", .{ signed_value, @intFromBool(signed) });
+        const wide = try self.nextSsa();
+        try self.line("{s} = func.call @{s}({s}, {s}, {s}, {s}) : (i64, i64, i32, i1) -> i64", .{
+            wide, if (op == .div) "cell_int_div" else "cell_int_rem", dividend, divisor, width_value, signed_value,
+        });
+        if (width == 64) return .{ .text = wide, .ty = left.ty };
+        const narrowed = try self.nextSsa();
+        try self.line("{s} = arith.trunci {s} : i64 to {s}", .{ narrowed, wide, left.ty });
         return .{ .text = narrowed, .ty = left.ty };
     }
 
@@ -2295,10 +2319,10 @@ fn runThroughMlir(gpa: std.mem.Allocator, mlir_text: []const u8) ![]u8 {
 /// `runThroughMlir` with an optional hand-written C host, a path relative to
 /// the repository root (IR step (b) Q5).
 fn runThroughMlirHost(gpa: std.mem.Allocator, mlir_text: []const u8, host: ?[]const u8) ![]u8 {
-    return runThroughMlirHostExit(gpa, mlir_text, host, 0);
+    return runThroughMlirHostExit(gpa, mlir_text, host, 0, "");
 }
 
-fn runThroughMlirHostExit(gpa: std.mem.Allocator, mlir_text: []const u8, host: ?[]const u8, expected_exit: u8) ![]u8 {
+fn runThroughMlirHostExit(gpa: std.mem.Allocator, mlir_text: []const u8, host: ?[]const u8, expected_exit: u8, expected_panic: []const u8) ![]u8 {
     const io = std.testing.io;
 
     const mlir_opt = (try findTool(gpa, "mlir-opt")) orelse return error.SkipZigTest;
@@ -2390,7 +2414,7 @@ fn runThroughMlirHostExit(gpa: std.mem.Allocator, mlir_text: []const u8, host: ?
         else => false,
     };
     if (!expected) return error.ProgramFailed;
-    if (expected_exit == 134) try std.testing.expect(std.mem.indexOf(u8, run.stderr, "integer shift: count out of range") != null);
+    if (expected_exit == 134) try std.testing.expect(std.mem.indexOf(u8, run.stderr, expected_panic) != null);
     return run.stdout;
 }
 
@@ -3751,7 +3775,25 @@ test "MLIR integer bitwise shifts reject dynamic negative and oversized counts" 
         var e = try emitSource(source);
         defer e.deinit();
         try std.testing.expect(!e.bag.hasErrors());
-        const output = try runThroughMlirHostExit(std.testing.allocator, e.text, null, 134);
+        const output = try runThroughMlirHostExit(std.testing.allocator, e.text, null, 134, "integer shift: count out of range");
+        defer std.testing.allocator.free(output);
+        try std.testing.expectEqualStrings("", output);
+    }
+}
+
+test "MLIR integer division panics on a zero divisor and an unrepresentable quotient" {
+    const cases = [_]struct { op: []const u8, left: []const u8, right: []const u8, ty: []const u8, panic: []const u8 }{
+        .{ .op = "/", .left = "7", .right = "0", .ty = "Int", .panic = "integer division by zero" },
+        .{ .op = "%", .left = "7", .right = "0", .ty = "UInt8", .panic = "integer division by zero" },
+        .{ .op = "/", .left = "-128", .right = "-1", .ty = "Int8", .panic = "integer division: result out of range" },
+    };
+    for (cases) |case| {
+        const source = try std.fmt.allocPrint(std.testing.allocator, "pub fn main() {{ let copy a: {s} = {s} let copy b: {s} = {s} let copy c = a {s} b }}", .{ case.ty, case.left, case.ty, case.right, case.op });
+        defer std.testing.allocator.free(source);
+        var e = try emitSource(source);
+        defer e.deinit();
+        try std.testing.expect(!e.bag.hasErrors());
+        const output = try runThroughMlirHostExit(std.testing.allocator, e.text, null, 134, case.panic);
         defer std.testing.allocator.free(output);
         try std.testing.expectEqualStrings("", output);
     }

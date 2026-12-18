@@ -885,7 +885,55 @@ static void test_integer_shifts(void) {
     }
 }
 
+static void test_integer_division(void) {
+    const uint32_t widths[] = { 8, 16, 32, 64 };
+    for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); ++i) {
+        const uint32_t width = widths[i];
+        const uint64_t mask = width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - 1;
+        const uint64_t sign = UINT64_C(1) << (width - 1);
+        const uint64_t m7 = UINT64_MAX - 6, m2 = UINT64_MAX - 1, m3 = UINT64_MAX - 2;
+        /* Truncation toward zero; the remainder takes the dividend's sign. */
+        CHECK(cell_int_div(7, 2, width, true) == 3 && cell_int_rem(7, 2, width, true) == 1);
+        CHECK(cell_int_div(m7, 2, width, true) == (m3 & mask) && cell_int_rem(m7, 2, width, true) == mask);
+        CHECK(cell_int_div(7, m2, width, true) == (m3 & mask) && cell_int_rem(7, m2, width, true) == 1);
+        CHECK(cell_int_div(m7, m2, width, true) == 3 && cell_int_rem(m7, m2, width, true) == mask);
+        CHECK(cell_int_div(sign, 1, width, true) == sign && cell_int_div(sign, sign, width, true) == 1);
+        CHECK(cell_int_rem(sign, UINT64_MAX, width, true) == 0);
+        CHECK(cell_int_div(mask, 2, width, false) == mask >> 1 && cell_int_rem(mask, 2, width, false) == 1);
+        CHECK(cell_int_div(sign, mask, width, false) == 0 && cell_int_rem(sign, mask, width, false) == sign);
+    }
+}
+
 #if CELL_RT_TEST_THREADS
+static void expect_division_panic(bool rem, uint64_t left, uint64_t right, uint32_t width, bool is_signed) {
+    const pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid < 0) return;
+    if (pid == 0) {
+        (void)freopen("/dev/null", "w", stderr);
+        if (rem) (void)cell_int_rem(left, right, width, is_signed);
+        else (void)cell_int_div(left, right, width, is_signed);
+        _Exit(111); /* A returning invalid division is a failed refusal. */
+    }
+    int status = 0;
+    pid_t waited;
+    do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+    CHECK(waited == pid);
+    if (waited == pid) CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+}
+
+static void test_integer_division_panics(void) {
+    const uint32_t widths[] = { 8, 16, 32, 64 };
+    for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); ++i) {
+        for (int is_signed = 0; is_signed < 2; ++is_signed) {
+            expect_division_panic(false, 7, 0, widths[i], is_signed);
+            expect_division_panic(true, 7, 0, widths[i], is_signed);
+        }
+        expect_division_panic(false, UINT64_C(1) << (widths[i] - 1), UINT64_MAX, widths[i], true);
+    }
+    expect_division_panic(false, 1, 1, 7, false);
+}
+
 static void expect_shift_panic(bool right, uint64_t count, uint32_t width) {
     const pid_t pid = fork();
     CHECK(pid >= 0);
@@ -918,6 +966,10 @@ static void test_integer_shift_panics(void) {
     }
 }
 #else
+static void test_integer_division_panics(void) {
+    fprintf(stderr, "cell_rt tests: division panic subprocess checks skipped (no POSIX fork)\n");
+}
+
 static void test_integer_shift_panics(void) {
     fprintf(stderr, "cell_rt tests: shift panic subprocess checks skipped (no POSIX fork)\n");
 }
@@ -926,6 +978,8 @@ static void test_integer_shift_panics(void) {
 int main(void) {
     test_integer_shifts();
     test_integer_shift_panics();
+    test_integer_division();
+    test_integer_division_panics();
     test_version();
     test_arena_alignment();
     test_arena_exhaustion();

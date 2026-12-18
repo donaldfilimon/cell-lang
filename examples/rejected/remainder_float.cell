@@ -1,0 +1,3 @@
+// EXPECT: currently-rejected
+// `%` is defined for integers only.
+pub fn main() { let copy x: Float = 7.5; let copy invalid = x % 2.0 }

@@ -1093,6 +1093,7 @@ const Emitter = struct {
         const right = try self.emitExpr(right_e);
         if (left.isVoid() or right.isVoid()) return Value.void_value;
         if (op == .shl or op == .shr) return self.emitCheckedShift(op, left_e, right_e, left, right);
+        if (hir.needsCheckedDivision(op, left_e, right_e)) return self.emitCheckedDivision(op, left_e, right_e, left, right);
 
         const float = isFloatType(left.ty);
         const unsigned = left_e.ty.isUnsigned();
@@ -1102,6 +1103,7 @@ const Emitter = struct {
             .sub => if (float) "fsub" else "sub nsw",
             .mul => if (float) "fmul" else "mul nsw",
             .div => if (float) "fdiv" else if (unsigned) "udiv" else "sdiv",
+            .rem => if (unsigned) "urem" else "srem",
             .bit_and => "and",
             .bit_or => "or",
             .bit_xor => "xor",
@@ -1155,6 +1157,24 @@ const Emitter = struct {
         if (width == 64) return .{ .text = shifted, .ty = left.ty };
         const narrowed = try self.nextTemp();
         try self.out.print("  {s} = trunc i64 {s} to {s}\n", .{ narrowed, shifted, left.ty });
+        return .{ .text = narrowed, .ty = left.ty };
+    }
+
+    /// `sdiv`/`srem` by zero and MIN / -1 are undefined in LLVM IR, so the
+    /// runtime divides and panics instead.
+    fn emitCheckedDivision(self: *Emitter, op: ast.BinaryOp, left_e: *const hir.Expr, right_e: *const hir.Expr, left: Value, right: Value) EmitError!Value {
+        if (!try self.fits(right_e.span, right.ty, left.ty, "an integer divisor")) return Value.void_value;
+        const width = hir.integerBitWidth(left_e.ty).?;
+        const signed = !left_e.ty.isUnsigned();
+        const dividend = try self.widenShiftInteger(left, signed);
+        const divisor = try self.widenShiftInteger(right, signed);
+        const wide = try self.nextTemp();
+        try self.out.print("  {s} = call i64 @{s}(i64 {s}, i64 {s}, i32 {d}, i1 zeroext {s})\n", .{
+            wide, if (op == .div) "cell_int_div" else "cell_int_rem", dividend, divisor, width, if (signed) "true" else "false",
+        });
+        if (width == 64) return .{ .text = wide, .ty = left.ty };
+        const narrowed = try self.nextTemp();
+        try self.out.print("  {s} = trunc i64 {s} to {s}\n", .{ narrowed, wide, left.ty });
         return .{ .text = narrowed, .ty = left.ty };
     }
 
@@ -2199,14 +2219,28 @@ test "a non-exhaustive match panics and declares the runtime symbol it calls" {
     try expectContains(e.text, "unreachable");
 }
 
-test "unsigned division uses udiv, signed uses sdiv" {
+test "only a positive literal divisor divides natively, with its signedness" {
     var e = try emitSource(
         \\pub fn s(copy a: Int, copy b: Int) -> Int { return a / b }
-        \\pub fn u(copy a: UInt, copy b: UInt) -> UInt { return a / b }
+        \\pub fn u(copy a: UInt, copy b: UInt) -> UInt { return a % b }
     );
     defer e.deinit();
-    try expectContains(e.text, "sdiv i64");
-    try expectContains(e.text, "udiv i64");
+    try expectContains(e.text, "@cell_int_div(i64");
+    try expectContains(e.text, "i32 64, i1 zeroext true)");
+    try expectContains(e.text, "@cell_int_rem(i64");
+    try expectContains(e.text, "i32 64, i1 zeroext false)");
+    try std.testing.expect(std.mem.indexOf(u8, e.text, "sdiv") == null);
+    try std.testing.expect(std.mem.indexOf(u8, e.text, "urem") == null);
+
+    var literal = try emitSource("pub fn s(copy a: Int) -> Int { return a / 2 + a % 3 }");
+    defer literal.deinit();
+    try expectContains(literal.text, "sdiv i64");
+    try expectContains(literal.text, "srem i64");
+    try std.testing.expect(std.mem.indexOf(u8, literal.text, "cell_int_") == null);
+
+    var negative = try emitSource("pub fn s(copy a: Int) -> Int { return a / -1 }");
+    defer negative.deinit();
+    try expectContains(negative.text, "@cell_int_div(i64");
 }
 
 test "a UInt32 parameter lowers to i32" {
@@ -2356,10 +2390,10 @@ fn runEmitted(text: []const u8) ![]const u8 {
 /// repository root (IR step (b) Q5), linked between the program and the
 /// runtime exactly as the gate's `run_llvm` links one.
 fn runEmittedHost(text: []const u8, host: ?[]const u8) ![]const u8 {
-    return runEmittedHostExit(text, host, 0);
+    return runEmittedHostExit(text, host, 0, "");
 }
 
-fn runEmittedHostExit(text: []const u8, host: ?[]const u8, expected_exit: u8) ![]const u8 {
+fn runEmittedHostExit(text: []const u8, host: ?[]const u8, expected_exit: u8, expected_panic: []const u8) ![]const u8 {
     const io = std.testing.io;
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -2417,7 +2451,7 @@ fn runEmittedHostExit(text: []const u8, host: ?[]const u8, expected_exit: u8) ![
         gpa.free(run.stdout);
         return error.ProgramFailed;
     }
-    if (expected_exit == 134 and std.mem.indexOf(u8, run.stderr, "integer shift: count out of range") == null) {
+    if (expected_exit == 134 and std.mem.indexOf(u8, run.stderr, expected_panic) == null) {
         gpa.free(run.stdout);
         return error.TestUnexpectedResult;
     }
@@ -3803,7 +3837,7 @@ test "LLVM main wrapper forwards signed and unsigned integer exit status" {
         try std.testing.expect(!e.bag.hasErrors());
         try expectContains(e.text, case.call);
         try expectContains(e.text, case.conversion);
-        const output = try runEmittedHostExit(e.text, null, case.status);
+        const output = try runEmittedHostExit(e.text, null, case.status, "integer shift: count out of range");
         defer std.testing.allocator.free(output);
         try std.testing.expectEqualStrings("", output);
     }
@@ -3823,7 +3857,7 @@ test "LLVM main wrapper calls noninteger and indirect returns with their declare
         try std.testing.expect(!e.bag.hasErrors());
         try expectContains(e.text, case.call);
         try expectContains(e.text, "ret i32 0");
-        const output = try runEmittedHostExit(e.text, null, 0);
+        const output = try runEmittedHostExit(e.text, null, 0, "");
         defer std.testing.allocator.free(output);
         try std.testing.expectEqualStrings("", output);
     }
@@ -3913,7 +3947,25 @@ test "LLVM integer bitwise shifts reject dynamic negative and oversized counts" 
         var e = try emitSource(source);
         defer e.deinit();
         try std.testing.expect(!e.bag.hasErrors());
-        const output = try runEmittedHostExit(e.text, null, 134);
+        const output = try runEmittedHostExit(e.text, null, 134, "integer shift: count out of range");
+        defer std.testing.allocator.free(output);
+        try std.testing.expectEqualStrings("", output);
+    }
+}
+
+test "LLVM integer division panics on a zero divisor and an unrepresentable quotient" {
+    const cases = [_]struct { op: []const u8, left: []const u8, right: []const u8, ty: []const u8, panic: []const u8 }{
+        .{ .op = "/", .left = "7", .right = "0", .ty = "Int", .panic = "integer division by zero" },
+        .{ .op = "%", .left = "7", .right = "0", .ty = "UInt8", .panic = "integer division by zero" },
+        .{ .op = "/", .left = "-128", .right = "-1", .ty = "Int8", .panic = "integer division: result out of range" },
+    };
+    for (cases) |case| {
+        const source = try std.fmt.allocPrint(std.testing.allocator, "pub fn main() {{ let copy a: {s} = {s} let copy b: {s} = {s} let copy c = a {s} b }}", .{ case.ty, case.left, case.ty, case.right, case.op });
+        defer std.testing.allocator.free(source);
+        var e = try emitSource(source);
+        defer e.deinit();
+        try std.testing.expect(!e.bag.hasErrors());
+        const output = try runEmittedHostExit(e.text, null, 134, case.panic);
         defer std.testing.allocator.free(output);
         try std.testing.expectEqualStrings("", output);
     }

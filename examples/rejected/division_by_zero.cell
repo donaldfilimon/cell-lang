@@ -1,0 +1,3 @@
+// EXPECT: currently-rejected
+// A literal zero divisor can never run, so it is a check error.
+pub fn main() { let copy n: Int = 7; let copy invalid = n % 0 }

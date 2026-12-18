@@ -790,7 +790,7 @@ pub const Parser = struct {
             .lt, .le, .gt, .ge => 7,
             .shl, .shr => 8,
             .plus, .minus => 9,
-            .star, .slash => 10,
+            .star, .slash, .percent => 10,
             else => null,
         };
     }
@@ -801,6 +801,7 @@ pub const Parser = struct {
             .minus => .sub,
             .star => .mul,
             .slash => .div,
+            .percent => .rem,
             .eq_eq => .eq,
             .ne => .ne,
             .lt => .lt,

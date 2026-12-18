@@ -218,6 +218,25 @@ pub fn emitBinary(self: *Generator, b: anytype, indent: usize) EmitError!void {
             try out.writeAll("); })");
             return;
         },
+        .div, .rem => {
+            const left = try self.inferExpr(b.left);
+            const right = try self.inferExpr(b.right);
+            const ty = if (cg_helpers.integerLiteral(b.left) and cg_helpers.integerInfo(right) != null) right else left;
+            // Division by zero and MIN / -1 are undefined in C. Only a
+            // positive literal divisor rules out both.
+            if (!cg_helpers.positiveIntegerLiteral(b.right)) if (cg_helpers.integerInfo(ty)) |info| {
+                const id = self.temp_counter;
+                self.temp_counter += 1;
+                try out.print("({{ {s} _div_left_{d} = ", .{ ty.text, id });
+                try self.emitExpr(b.left, indent);
+                try out.print("; {s} _div_right_{d} = ", .{ ty.text, id });
+                try self.emitExpr(b.right, indent);
+                try out.print("; ({s})cell_int_{s}((uint64_t)_div_left_{d}, (uint64_t)_div_right_{d}, {d}, {}); }})", .{
+                    ty.text, if (b.op == .div) "div" else "rem", id, id, info.bits, info.signed,
+                });
+                return;
+            };
+        },
         else => {},
     }
     try self.emitExpr(b.left, indent);
@@ -226,6 +245,7 @@ pub fn emitBinary(self: *Generator, b: anytype, indent: usize) EmitError!void {
         .sub => " - ",
         .mul => " * ",
         .div => " / ",
+        .rem => " % ",
         .eq => " == ",
         .ne => " != ",
         .lt => " < ",

@@ -664,12 +664,12 @@ implemented**.
 ```
 ( ) { } [ ]   , : ; .
 ->  =>  ?
-+  -  *  /
++  -  *  /  %
 =  ==  !=  <  <=  >  >=
 &  |  ^  ~  <<  >>  &&  ||  !
 ```
 
-That is the complete lexical operator set. There is no `%`, no `**`, no
+That is the complete lexical operator set. There is no `**`, no
 compound assignment `+=`, no `++`, no `::`, no `..`, and no `|` as a pattern
 alternative. A bare `|` is a bitwise expression operator; or-pattern grammar
 remains **designed, not implemented**.
@@ -1239,7 +1239,7 @@ reading the parenthesization in emitted C.
 
 | Level | Operators | Associativity |
 |---|---|---|
-| 10 (tightest binary) | `*` `/` | left |
+| 10 (tightest binary) | `*` `/` `%` | left |
 | 9 | `+` `-` | left |
 | 8 | `<<` `>>` | left |
 | 7 | `<` `<=` `>` `>=` | left |
@@ -1254,10 +1254,11 @@ Unary operators (`-` `!` `~` `&` `&mut` `&exclusive`) bind tighter than every
 binary operator. Postfix suffixes (`.field` and `(args)`) bind tightest of all
 and chain freely (section 6.4).
 
-Measured: `a + b * c - a / b == c && a < b || !c` emits
+Measured for integer locals: `a + b * c - a / 2 == c && a < b || !(c == a)`
+emits, with local names shortened,
 
 ```c
-(((((a + (b * c)) - (a / b)) == c) && (a < b)) || !c)
+(((((a + (b * c)) - (a / 2)) == c) && (a < b)) || !(c == a))
 ```
 
 and `a - b - a` emits `((a - b) - a)`, confirming left associativity.
@@ -1297,12 +1298,22 @@ assignments, saturating/wrapping arithmetic, and exact-shift builtins remain
 separate capabilities. `>>` closes two nested `Result` argument lists in a
 type context without changing its expression tokenization.
 
+Integer `/` truncates toward zero. `%` is integer-only and its result takes
+the sign of the dividend, so `a == (a / b) * b + a % b` whenever the quotient
+is representable. A literal zero divisor is a check error. A dynamic zero
+divisor panics with `integer division by zero`, and the minimum signed value
+divided by -1 panics with `integer division: result out of range`; that
+dividend `% -1` is 0. Both operands are evaluated once, left before right. A
+positive literal divisor can do neither, so it lowers to the native
+instruction; every other divisor goes through `cell_int_div` or
+`cell_int_rem`. Float `/` keeps IEEE 754 behavior and does not panic.
+`examples/integer_division.cell` checks these results on C, LLVM, and MLIR.
+
 ### 5.2 Not in the grammar
 
 **Status: designed, not implemented.** Assignment is a statement, not an
 expression, so there is no assignment operator level. There is no ternary, no
-range, no `as` cast, no `%`, no null-coalescing, and
-no pipeline operator.
+range, no `as` cast, no null-coalescing, and no pipeline operator.
 
 ---
 
@@ -2310,7 +2321,8 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | Boolean literals | implemented |
 | Operator and punctuation set | implemented |
 | Bitwise `&`, `\|`, `^`, `~` and shifts `<<`, `>>` | implemented for fixed-width integers; dynamic counts checked |
-| `%`, compound assignment | designed, not implemented |
+| Integer `/` and `%` | implemented for fixed-width integers; zero divisor and MIN / -1 panic |
+| Compound assignment | designed, not implemented |
 | Token byte spans and line/column | implemented |
 
 ### Types

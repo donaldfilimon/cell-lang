@@ -435,3 +435,9 @@ EXPECT-OUTPUT declarations remain verbatim.
 `rejected/shift_count.cell` and `rejected/bitwise_float.cell` pin known invalid
 counts and noninteger operands. Dynamic invalid counts are exercised by the
 compiler/runtime tests and abort before performing a shift.
+
+`integer_division.cell` checks truncating `/` and dividend-signed `%` across
+signed, unsigned and narrow integers on all three backends.
+`rejected/division_by_zero.cell` and `rejected/remainder_float.cell` pin the
+literal zero divisor and the float operand. A dynamic zero divisor and
+MIN / -1 panic; the compiler and runtime tests cover both.

@@ -251,6 +251,10 @@ pub const Runtime = enum {
     list_bool_push,
     bits_shl,
     bits_shr,
+    /// `uint64_t cell_int_div(uint64_t, uint64_t, uint32_t, bool)`.
+    int_div,
+    /// `uint64_t cell_int_rem(uint64_t, uint64_t, uint32_t, bool)`.
+    int_rem,
 
     pub fn callee(self: Runtime) RuntimeCallee {
         return runtime_callees[@backingInt(self)];
@@ -315,7 +319,34 @@ pub const runtime_callees = [_]RuntimeCallee{
         .ret = .uint,
         .ret_ownership = .owned,
     },
+    checkedDivision("$rt.int_div", "cell_int_div"),
+    checkedDivision("$rt.int_rem", "cell_int_rem"),
 };
+
+/// `(copy left: UInt, copy right: UInt, copy width: UInt32, copy is_signed: Bool) -> UInt`.
+fn checkedDivision(comptime name: []const u8, comptime symbol: []const u8) RuntimeCallee {
+    return .{
+        .name = name,
+        .symbol = symbol,
+        .params = &.{
+            .{ .name = "left", .ty = .uint, .ownership = .copy },
+            .{ .name = "right", .ty = .uint, .ownership = .copy },
+            .{ .name = "width", .ty = .uint32, .ownership = .copy },
+            .{ .name = "is_signed", .ty = .boolean, .ownership = .copy },
+        },
+        .ret = .uint,
+        .ret_ownership = .owned,
+    };
+}
+
+/// Whether integer `/` or `%` must go through the runtime. Only a positive
+/// literal divisor rules out both a zero divisor and MIN / -1, so everything
+/// else is checked. Both IR emitters and the lowerer ask this one question.
+pub fn needsCheckedDivision(op: ast.BinaryOp, left: *const Expr, right: *const Expr) bool {
+    if (op != .div and op != .rem) return false;
+    if (integerBitWidth(left.ty) == null) return false;
+    return !(right.kind == .int_const and right.kind.int_const > 0);
+}
 
 pub fn integerBitWidth(ty: Ty) ?u7 {
     return switch (ty) {
@@ -1057,7 +1088,11 @@ const Lowerer = struct {
                     try self.cannotLower(f.span, try std.fmt.allocPrint(
                         self.arena,
                         "'{s}' conflicts with the runtime's {s}, which {s} in this module calls",
-                        .{ f.name, c.symbol, if (i == @backingInt(Runtime.bits_shl) or i == @backingInt(Runtime.bits_shr)) "a checked integer shift" else "a String conversion or an index" },
+                        .{ f.name, c.symbol, switch (@as(Runtime, @fromBackingInt(@intCast(i)))) {
+                            .bits_shl, .bits_shr => "a checked integer shift",
+                            .int_div, .int_rem => "a checked integer division",
+                            else => "a String conversion or an index",
+                        } },
                     ));
                 }
                 continue;
@@ -2027,6 +2062,16 @@ const Lowerer = struct {
                         } else if (!sameType(left.ty, right.ty)) {
                             try self.cannotLower(e.span, "bitwise operands require the same integer type");
                             return self.lit(e.span, types.t_unknown, .{ .unresolved_ref = "integer operator" });
+                        }
+                    },
+                    .div, .rem => {
+                        if (b.op == .rem and integerBitWidth(left.ty) == null) {
+                            try self.cannotLower(e.span, "integer operands required for '%'");
+                            return self.lit(e.span, types.t_unknown, .{ .unresolved_ref = "integer operator" });
+                        }
+                        if (needsCheckedDivision(b.op, left, right)) {
+                            const runtime: Runtime = if (b.op == .div) .int_div else .int_rem;
+                            self.runtime_used[@backingInt(runtime)] = true;
                         }
                     },
                     else => {},

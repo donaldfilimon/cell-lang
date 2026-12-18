@@ -58,7 +58,7 @@ pub const TypeExpr = union(enum) {
     unit,
 };
 
-pub const BinaryOp = enum { add, sub, mul, div, eq, ne, lt, le, gt, ge, and_op, or_op, bit_and, bit_or, bit_xor, shl, shr };
+pub const BinaryOp = enum { add, sub, mul, div, rem, eq, ne, lt, le, gt, ge, and_op, or_op, bit_and, bit_or, bit_xor, shl, shr };
 pub const UnaryOp = enum { neg, not, bit_not, ref_shared, ref_exclusive };
 
 /// One `name: value` initializer inside a struct literal.
