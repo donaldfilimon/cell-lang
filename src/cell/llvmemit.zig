@@ -2380,7 +2380,7 @@ fn runEmittedHostExit(text: []const u8, host: ?[]const u8, expected_exit: u8) ![
     });
     defer gpa.free(obj.stdout);
     defer gpa.free(obj.stderr);
-    if (!obj.term.success()) {
+    if (!obj.term.eql(.success)) {
         std.debug.print("clang rejected emitted IR:\n{s}\n--- ir ---\n{s}\n", .{ obj.stderr, text });
         return error.ClangRejectedEmittedIr;
     }
@@ -2398,7 +2398,7 @@ fn runEmittedHostExit(text: []const u8, host: ?[]const u8, expected_exit: u8) ![
     });
     defer gpa.free(link.stdout);
     defer gpa.free(link.stderr);
-    if (!link.term.success()) {
+    if (!link.term.eql(.success)) {
         std.debug.print("link failed:\n{s}\n", .{link.stderr});
         return error.LinkFailed;
     }
@@ -2575,7 +2575,7 @@ test "a borrowed struct crosses to C as a pointer, with the right value" {
     });
     defer gpa.free(obj.stdout);
     defer gpa.free(obj.stderr);
-    if (!obj.term.success()) {
+    if (!obj.term.eql(.success)) {
         std.debug.print("clang rejected emitted IR:\n{s}\n--- ir ---\n{s}\n", .{ obj.stderr, e.text });
         return error.ClangRejectedEmittedIr;
     }
@@ -2586,7 +2586,7 @@ test "a borrowed struct crosses to C as a pointer, with the right value" {
     });
     defer gpa.free(link.stdout);
     defer gpa.free(link.stderr);
-    if (!link.term.success()) {
+    if (!link.term.eql(.success)) {
         std.debug.print("link failed:\n{s}\n", .{link.stderr});
         return error.LinkFailed;
     }
@@ -2594,7 +2594,7 @@ test "a borrowed struct crosses to C as a pointer, with the right value" {
     const run = try std.process.run(gpa, io, .{ .argv = &.{"./prog"}, .cwd = .{ .dir = tmp.dir } });
     defer gpa.free(run.stdout);
     defer gpa.free(run.stderr);
-    if (!run.term.success()) return error.ProgramFailed;
+    if (!run.term.eql(.success)) return error.ProgramFailed;
     // Passing the struct by value here yields the POINTER reinterpreted as an
     // integer, not 42.
     try std.testing.expectEqualStrings("42\n", run.stdout);

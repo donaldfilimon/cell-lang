@@ -1094,7 +1094,7 @@ test "the classifier predicts what clang actually does" {
         return error.SkipZigTest;
     gpa.free(have_cc.stdout);
     gpa.free(have_cc.stderr);
-    if (!have_cc.term.success()) return error.SkipZigTest;
+    if (!have_cc.term.eql(.success)) return error.SkipZigTest;
 
     const f = types.t_float;
     const i = types.t_int;
@@ -1153,7 +1153,7 @@ test "the classifier predicts what clang actually does" {
         });
         defer gpa.free(run.stdout);
         defer gpa.free(run.stderr);
-        if (!run.term.success()) {
+        if (!run.term.eql(.success)) {
             std.debug.print("cc failed on {s}:\n{s}\n", .{ case.name, run.stderr });
             return error.ProbeFailed;
         }
@@ -1228,7 +1228,7 @@ test "the ownership rows predict what clang does with the runtime's own types" {
         return error.SkipZigTest;
     gpa.free(have_cc.stdout);
     gpa.free(have_cc.stderr);
-    if (!have_cc.term.success()) return error.SkipZigTest;
+    if (!have_cc.term.eql(.success)) return error.SkipZigTest;
 
     var cwd_buf: [4096]u8 = undefined;
     const cwd_len = std.process.currentPath(io, &cwd_buf) catch return error.SkipZigTest;
@@ -1289,7 +1289,7 @@ test "the ownership rows predict what clang does with the runtime's own types" {
     });
     defer gpa.free(run.stdout);
     defer gpa.free(run.stderr);
-    if (!run.term.success()) {
+    if (!run.term.eql(.success)) {
         std.debug.print("cc failed on the ownership probe:\n{s}\n", .{run.stderr});
         return error.ProbeFailed;
     }

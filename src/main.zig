@@ -539,7 +539,7 @@ fn buildOrRun(init: std.process.Init, cwd: Io.Dir, command: Command, inv: Invoca
     };
     defer init.gpa.free(result.stdout);
     defer init.gpa.free(result.stderr);
-    if (!result.term.success()) {
+    if (!result.term.eql(.success)) {
         // cc's own diagnostics verbatim, then the pointer to the text it
         // rejected. Nothing is left at `out`: cc does not write an output
         // it failed to produce.
@@ -648,7 +648,7 @@ fn runProgram(
     };
     defer init.gpa.free(compiled.stdout);
     defer init.gpa.free(compiled.stderr);
-    if (!compiled.term.success()) {
+    if (!compiled.term.eql(.success)) {
         try err_w.writeAll(compiled.stderr);
         try err_w.print("error: {s} rejected the emitted C for '{s}' (`cell emit {s}` prints it)\n", .{ cc, path, path });
         try err_w.flush();

@@ -274,14 +274,14 @@ pub const LoopFrame = struct {
     entry: []const Dead,
     /// The outer part of `dead` at every `break`, unioned into `dead` after
     /// the loop.
-    break_dead: std.ArrayListUnmanaged(Dead) = .empty,
+    break_dead: std.ArrayList(Dead) = .empty,
     /// The address of every `break` that leaves THIS loop (not a nested
     /// one), including a `break :label` naming this loop from inside a
     /// nested one, for the skip-revival rule in `checkWhile`.
-    breaks: std.ArrayListUnmanaged(usize) = .empty,
+    breaks: std.ArrayList(usize) = .empty,
     /// Moves R2.a already reported at a `continue`, so the body end does not
     /// report the same move twice.
-    reported: std.ArrayListUnmanaged(Dead) = .empty,
+    reported: std.ArrayList(Dead) = .empty,
 
     /// True when `d` is a move that the back edge or a `break` carries out
     /// of this iteration: a binding declared before the loop, moved in this

@@ -91,7 +91,7 @@ test "a returned arc field survives the caller releasing it, compiled and run" {
     });
     defer gpa.free(cc_result.stdout);
     defer gpa.free(cc_result.stderr);
-    if (!cc_result.term.success()) {
+    if (!cc_result.term.eql(.success)) {
         std.debug.print("cc rejected emitted C:\n{s}\n--- source ---\n{s}\n", .{ cc_result.stderr, e.text });
         return error.CcRejectedEmittedC;
     }
@@ -102,7 +102,7 @@ test "a returned arc field survives the caller releasing it, compiled and run" {
     });
     defer gpa.free(run_result.stdout);
     defer gpa.free(run_result.stderr);
-    if (!run_result.term.success()) {
+    if (!run_result.term.eql(.success)) {
         std.debug.print(
             "emitted program did not exit cleanly:\nstdout:\n{s}\nstderr:\n{s}\n",
             .{ run_result.stdout, run_result.stderr },
@@ -181,7 +181,7 @@ test "arc values flowing through if and match branches balance, compiled and run
     });
     defer gpa.free(cc_result.stdout);
     defer gpa.free(cc_result.stderr);
-    if (!cc_result.term.success()) {
+    if (!cc_result.term.eql(.success)) {
         std.debug.print("cc rejected emitted C:\n{s}\n--- source ---\n{s}\n", .{ cc_result.stderr, e.text });
         return error.CcRejectedEmittedC;
     }
@@ -192,7 +192,7 @@ test "arc values flowing through if and match branches balance, compiled and run
     });
     defer gpa.free(run_result.stdout);
     defer gpa.free(run_result.stderr);
-    if (!run_result.term.success()) {
+    if (!run_result.term.eql(.success)) {
         std.debug.print(
             "emitted program did not exit cleanly (an unretained alias aborts here):\nstdout:\n{s}\nstderr:\n{s}\n",
             .{ run_result.stdout, run_result.stderr },
@@ -251,7 +251,7 @@ test "a returned arc match-arm binding survives its scrutinee's release, run" {
     });
     defer gpa.free(cc_result.stdout);
     defer gpa.free(cc_result.stderr);
-    if (!cc_result.term.success()) {
+    if (!cc_result.term.eql(.success)) {
         std.debug.print("cc rejected emitted C:\n{s}\n--- source ---\n{s}\n", .{ cc_result.stderr, e.text });
         return error.CcRejectedEmittedC;
     }
@@ -262,7 +262,7 @@ test "a returned arc match-arm binding survives its scrutinee's release, run" {
     });
     defer gpa.free(run_result.stdout);
     defer gpa.free(run_result.stderr);
-    if (!run_result.term.success()) {
+    if (!run_result.term.eql(.success)) {
         std.debug.print(
             "emitted program did not exit cleanly (an unretained arm binding aborts here):\nstdout:\n{s}\nstderr:\n{s}\n",
             .{ run_result.stdout, run_result.stderr },
@@ -344,7 +344,7 @@ test "an unbound arc temporary's release balances, compiled and run under ASan" 
     });
     defer gpa.free(cc_result.stdout);
     defer gpa.free(cc_result.stderr);
-    if (!cc_result.term.success()) {
+    if (!cc_result.term.eql(.success)) {
         std.debug.print("cc rejected emitted C:\n{s}\n--- source ---\n{s}\n", .{ cc_result.stderr, e.text });
         return error.CcRejectedEmittedC;
     }
@@ -355,7 +355,7 @@ test "an unbound arc temporary's release balances, compiled and run under ASan" 
     });
     defer gpa.free(run_result.stdout);
     defer gpa.free(run_result.stderr);
-    if (!run_result.term.success()) {
+    if (!run_result.term.eql(.success)) {
         std.debug.print(
             "the hoisted arc temporary's release is unsafe (ASan reports a use-after-free when the drop runs before the call):\nstdout:\n{s}\nstderr:\n{s}\n",
             .{ run_result.stdout, run_result.stderr },
@@ -450,7 +450,7 @@ test "an unannotated string-literal list reads back its lengths, compiled and ru
     });
     defer gpa.free(cc_result.stdout);
     defer gpa.free(cc_result.stderr);
-    if (!cc_result.term.success()) {
+    if (!cc_result.term.eql(.success)) {
         std.debug.print("cc rejected emitted C:\n{s}\n--- source ---\n{s}\n", .{ cc_result.stderr, e.text });
         return error.CcRejectedEmittedC;
     }
@@ -461,7 +461,7 @@ test "an unannotated string-literal list reads back its lengths, compiled and ru
     });
     defer gpa.free(run_result.stdout);
     defer gpa.free(run_result.stderr);
-    if (!run_result.term.success()) {
+    if (!run_result.term.eql(.success)) {
         std.debug.print("emitted program did not exit cleanly:\nstdout:\n{s}\nstderr:\n{s}\n", .{ run_result.stdout, run_result.stderr });
         return error.ProgramCrashed;
     }
@@ -685,7 +685,7 @@ test "an exclusive String let is not a double free, run under AddressSanitizer" 
     });
     defer gpa.free(cc_result.stdout);
     defer gpa.free(cc_result.stderr);
-    if (!cc_result.term.success()) {
+    if (!cc_result.term.eql(.success)) {
         std.debug.print("cc rejected emitted C:\n{s}\n--- source ---\n{s}\n", .{ cc_result.stderr, e.text });
         return error.CcRejectedEmittedC;
     }
@@ -696,7 +696,7 @@ test "an exclusive String let is not a double free, run under AddressSanitizer" 
     });
     defer gpa.free(run_result.stdout);
     defer gpa.free(run_result.stderr);
-    if (!run_result.term.success()) {
+    if (!run_result.term.eql(.success)) {
         std.debug.print(
             "an exclusive String let is not binding the lender's header (ASan reports a double free):\nstdout:\n{s}\nstderr:\n{s}\n",
             .{ run_result.stdout, run_result.stderr },

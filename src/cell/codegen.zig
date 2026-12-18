@@ -1426,23 +1426,23 @@ test "C bitwise preserves narrow widths and checked shift evaluation" {
     const compiled = try std.process.run(alloc, io, .{ .argv = &.{ "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "body.c", "host.c", runtime, "-I", include, "-o", "body" }, .cwd = .{ .dir = tmp.dir } });
     defer alloc.free(compiled.stdout);
     defer alloc.free(compiled.stderr);
-    if (!compiled.term.success()) {
+    if (!compiled.term.eql(.success)) {
         std.debug.print("{s}\n{s}\n", .{ compiled.stderr, emitted.text });
         return error.CcRejected;
     }
     const ran = try std.process.run(alloc, io, .{ .argv = &.{"./body"}, .cwd = .{ .dir = tmp.dir } });
     defer alloc.free(ran.stdout);
     defer alloc.free(ran.stderr);
-    try std.testing.expect(ran.term.success());
+    try std.testing.expect(ran.term.eql(.success));
     try std.testing.expectEqualStrings("7\n8\n7\n9\n", ran.stdout);
     const refused = try std.process.run(alloc, io, .{ .argv = &.{ "./body", "bad-count" }, .cwd = .{ .dir = tmp.dir } });
     defer alloc.free(refused.stdout);
     defer alloc.free(refused.stderr);
-    try std.testing.expect(!refused.term.success());
+    try std.testing.expect(!refused.term.eql(.success));
     try std.testing.expect(std.mem.indexOf(u8, refused.stderr, "shift") != null);
     const negative = try std.process.run(alloc, io, .{ .argv = &.{ "./body", "bad-count", "negative" }, .cwd = .{ .dir = tmp.dir } });
     defer alloc.free(negative.stdout);
     defer alloc.free(negative.stderr);
-    try std.testing.expect(!negative.term.success());
+    try std.testing.expect(!negative.term.eql(.success));
     try std.testing.expect(std.mem.indexOf(u8, negative.stderr, "shift") != null);
 }

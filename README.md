@@ -70,7 +70,7 @@ resolves names from `geometry.cell`. A body with no stem-mate is an error.
 
 ## Requirements
 
-- Zig master `0.18.0-dev.120+9fe22a29b`, selected by Donald on 2026-10-08.
+- Zig master `0.18.0-dev.1708+99ab0934a` (pinned in `build.zig.zon`; migrated 2026-12-18).
 - A C toolchain (Clang).
 - Optional: C++20 (`-Dcxx=true`, default on).
 - Optional: Swift (`swiftc`, macOS; `-Dswift=true`, default on).

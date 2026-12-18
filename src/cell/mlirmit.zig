@@ -2330,7 +2330,7 @@ fn runThroughMlirHostExit(gpa: std.mem.Allocator, mlir_text: []const u8, host: ?
     const lowered = try std.process.run(gpa, io, .{ .argv = argv.items, .cwd = .{ .dir = tmp.dir } });
     defer gpa.free(lowered.stdout);
     defer gpa.free(lowered.stderr);
-    if (!lowered.term.success()) {
+    if (!lowered.term.eql(.success)) {
         std.debug.print("mlir-opt rejected emitted MLIR:\n{s}\n--- mlir ---\n{s}\n", .{ lowered.stderr, mlir_text });
         return error.MlirOptRejectedOutput;
     }
@@ -2341,7 +2341,7 @@ fn runThroughMlirHostExit(gpa: std.mem.Allocator, mlir_text: []const u8, host: ?
     });
     defer gpa.free(translated.stdout);
     defer gpa.free(translated.stderr);
-    if (!translated.term.success()) {
+    if (!translated.term.eql(.success)) {
         std.debug.print("mlir-translate failed:\n{s}\n", .{translated.stderr});
         return error.MlirTranslateFailed;
     }
@@ -2352,7 +2352,7 @@ fn runThroughMlirHostExit(gpa: std.mem.Allocator, mlir_text: []const u8, host: ?
     });
     defer gpa.free(compiled.stdout);
     defer gpa.free(compiled.stderr);
-    if (!compiled.term.success()) return error.LlcFailed;
+    if (!compiled.term.eql(.success)) return error.LlcFailed;
 
     var cwd_buf: [4096]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
@@ -2374,7 +2374,7 @@ fn runThroughMlirHostExit(gpa: std.mem.Allocator, mlir_text: []const u8, host: ?
     });
     defer gpa.free(linked.stdout);
     defer gpa.free(linked.stderr);
-    if (!linked.term.success()) {
+    if (!linked.term.eql(.success)) {
         std.debug.print("link failed:\n{s}\n", .{linked.stderr});
         return error.LinkFailed;
     }

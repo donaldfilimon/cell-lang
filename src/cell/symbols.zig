@@ -597,11 +597,11 @@ test "runtime interface is derived from the native preprocessed header and globa
     const header = try std.process.run(gpa, std.testing.io, .{ .argv = &.{ "cc", "-E", "-P", "-x", "c", "runtime/cell_rt.h" } });
     defer gpa.free(header.stdout);
     defer gpa.free(header.stderr);
-    try std.testing.expect(header.term.success());
+    try std.testing.expect(header.term.eql(.success));
     const source = try std.process.run(gpa, std.testing.io, .{ .argv = &.{ "cc", "-E", "-P", "-x", "c", "-I", "runtime", "runtime/cell_rt.c" } });
     defer gpa.free(source.stdout);
     defer gpa.free(source.stderr);
-    try std.testing.expect(source.term.success());
+    try std.testing.expect(source.term.eql(.success));
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();

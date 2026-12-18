@@ -731,7 +731,7 @@ test "generated C for a function body compiles with cc -c" {
     });
     defer gpa.free(result.stdout);
     defer gpa.free(result.stderr);
-    if (!result.term.success()) {
+    if (!result.term.eql(.success)) {
         std.debug.print("cc rejected emitted C:\n{s}\n--- source ---\n{s}\n", .{ result.stderr, e.text });
         return error.CcRejectedEmittedC;
     }
@@ -896,7 +896,7 @@ test "a write through an exclusive borrow reaches the caller, compiled and run" 
     });
     defer gpa.free(cc_result.stdout);
     defer gpa.free(cc_result.stderr);
-    if (!cc_result.term.success()) {
+    if (!cc_result.term.eql(.success)) {
         std.debug.print("cc rejected emitted C:\n{s}\n--- source ---\n{s}\n", .{ cc_result.stderr, e.text });
         return error.CcRejectedEmittedC;
     }
@@ -907,7 +907,7 @@ test "a write through an exclusive borrow reaches the caller, compiled and run" 
     });
     defer gpa.free(run_result.stdout);
     defer gpa.free(run_result.stderr);
-    if (!run_result.term.success()) {
+    if (!run_result.term.eql(.success)) {
         std.debug.print(
             "the emitted program did not exit cleanly:\nstdout:\n{s}\nstderr:\n{s}\n",
             .{ run_result.stdout, run_result.stderr },

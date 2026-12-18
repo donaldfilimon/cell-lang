@@ -285,7 +285,7 @@ pub const Checker = struct {
     temp_loans: std.ArrayList(Loan) = .empty,
     open_blocks: std.ArrayList(OpenBlock) = .empty,
     /// The `while` statements being walked, innermost last. See `LoopFrame`.
-    loop_frames: std.ArrayListUnmanaged(LoopFrame) = .empty,
+    loop_frames: std.ArrayList(LoopFrame) = .empty,
     next_binding_id: u32 = 0,
     /// Every binding id that was moved at least once, anywhere in the
     /// function that declared it (task 3: conservative drop insertion).
@@ -327,7 +327,7 @@ pub const Checker = struct {
     /// `fieldWasMoved` can release the new value without shrinking the log
     /// `loop_moved` snapshots by length. A whole-binding `path == ""` is
     /// never marked.
-    moved_paths: std.ArrayListUnmanaged(MovedPath) = .empty,
+    moved_paths: std.ArrayList(MovedPath) = .empty,
     /// One entry per whole-binding reassignment `v = ...` the checker
     /// accepted, recording whether `v` still held a live value at that store
     /// (after the right side was checked, so `v = f(v)` counts as moved).
@@ -351,7 +351,7 @@ pub const Checker = struct {
     /// on every entry recorded inside its body whose binding was moved
     /// anywhere in that body (`moved_paths` is append-only, so "anywhere in
     /// the body" is a range). `while` is the only back edge Cell has.
-    assign_liveness: std.ArrayListUnmanaged(AssignLiveness) = .empty,
+    assign_liveness: std.ArrayList(AssignLiveness) = .empty,
     /// The FIELD-store twin of `assign_liveness` (2026-09-21): one entry per
     /// accepted store `r.f = ...` (any depth of `.field`, no deref, index or
     /// call in the chain) whose root binding is `owned` and whose target
@@ -365,7 +365,7 @@ pub const Checker = struct {
     /// and keeps the leak: an `exclusive` or `shared` root (the old value
     /// belongs to the referent, not measured), an `arc` root or field (R9 and
     /// R10 refuse those stores), a `copy` field.
-    field_assign_liveness: std.ArrayListUnmanaged(AssignLiveness) = .empty,
+    field_assign_liveness: std.ArrayList(AssignLiveness) = .empty,
     /// One entry per (scope exit, visible binding): whether the binding still
     /// held a value at that exit on the path the checker was walking. Codegen
     /// reads it through `liveAtExit` to release a var that was moved and then
@@ -390,16 +390,16 @@ pub const Checker = struct {
     /// is walked; a `return` in a loop that reported no error is spared,
     /// 2026-09-17) or at any exit after it (`loop_moved`). Bindings declared inside the loop body are
     /// fresh on every iteration, so the back edge carries none of their moves.
-    exit_liveness: std.ArrayListUnmanaged(ExitLiveness) = .empty,
+    exit_liveness: std.ArrayList(ExitLiveness) = .empty,
     /// Every `break` codegen must lower as a jump past its loop's
     /// `after_loop_skip` releases. Empty unless `checkWhile` proved the
     /// skip-revival shape; a missing entry keeps the leak.
-    skip_breaks: std.ArrayListUnmanaged(SkipBreak) = .empty,
+    skip_breaks: std.ArrayList(SkipBreak) = .empty,
     /// Every `Ok(x)` whose operand place was MOVED into the Result (an owning
     /// payload whose type resolved, 2026-09-17). Codegen passes that operand's
     /// header straight in; any other owning operand it copies, because this
     /// checker only read it.
-    wrap_moves: std.ArrayListUnmanaged(usize) = .empty,
+    wrap_moves: std.ArrayList(usize) = .empty,
     /// Per-field sibling of `exit_liveness`. One entry per (exit, visible
     /// binding, path in `moved_paths`): whether that field still held a
     /// value on the path being walked. Filled from `dead` at `recordExit`
@@ -407,7 +407,7 @@ pub const Checker = struct {
     /// field at a branch end only when it is live here and dead after the
     /// merge; a missing record keeps the leak. Whole-binding `liveAtExit`
     /// is unchanged: any dead field path still makes `live = false`.
-    exit_field_liveness: std.ArrayListUnmanaged(ExitFieldLiveness) = .empty,
+    exit_field_liveness: std.ArrayList(ExitFieldLiveness) = .empty,
     /// Every binding declared outside a `while` and moved inside it. Permanent,
     /// like `moved`, and safe to keep across functions for the same reason.
     /// See `exit_liveness`.

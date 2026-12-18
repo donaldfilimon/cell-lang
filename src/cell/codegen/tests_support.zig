@@ -94,7 +94,7 @@ pub fn expectCompiles(text: []const u8) !void {
     });
     defer gpa.free(result.stdout);
     defer gpa.free(result.stderr);
-    if (!result.term.success()) {
+    if (!result.term.eql(.success)) {
         std.debug.print("cc rejected emitted C:\n{s}\n--- source ---\n{s}\n", .{ result.stderr, text });
         return error.CcRejectedEmittedC;
     }

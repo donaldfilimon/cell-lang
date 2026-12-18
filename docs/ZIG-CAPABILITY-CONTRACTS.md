@@ -5,7 +5,8 @@ claim of feature parity. It preserves the full language, library, toolchain,
 self-hosting, LSP, highlighting, editor and native-platform objective.
 The full `comptime` design awaits written-spec approval independently.
 
-The 2026-10-08 baseline is installed Zig `0.18.0-dev.120+9fe22a29b`.
+The 2026-10-08 baseline is Zig `0.18.0-dev.120+9fe22a29b`. The compiler pin has since moved to
+`0.18.0-dev.1708+99ab0934a`; this inventory has not been regenerated for it.
 Refreshing `tools/zig-parity.py` produced the same 6,266,467-byte inventory as
 the prior snapshot, SHA-256
 `1a1d06c4986f94be3ac633642df2f1c2de5a64aa9f6b86dbcb418030a929a9ef`.

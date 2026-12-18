@@ -1203,7 +1203,7 @@ test "a program that allocates and frees an owned local runs clean under cc" {
     });
     defer gpa.free(cc_result.stdout);
     defer gpa.free(cc_result.stderr);
-    if (!cc_result.term.success()) {
+    if (!cc_result.term.eql(.success)) {
         std.debug.print("cc rejected emitted C:\n{s}\n--- source ---\n{s}\n", .{ cc_result.stderr, e.text });
         return error.CcRejectedEmittedC;
     }
@@ -1214,7 +1214,7 @@ test "a program that allocates and frees an owned local runs clean under cc" {
     });
     defer gpa.free(run_result.stdout);
     defer gpa.free(run_result.stderr);
-    if (!run_result.term.success()) {
+    if (!run_result.term.eql(.success)) {
         std.debug.print(
             "emitted program did not exit cleanly (a double free typically aborts):\nstdout:\n{s}\nstderr:\n{s}\n",
             .{ run_result.stdout, run_result.stderr },
@@ -1295,7 +1295,7 @@ test "an arc program's retains and releases balance when compiled and run" {
     });
     defer gpa.free(cc_result.stdout);
     defer gpa.free(cc_result.stderr);
-    if (!cc_result.term.success()) {
+    if (!cc_result.term.eql(.success)) {
         std.debug.print("cc rejected emitted C:\n{s}\n--- source ---\n{s}\n", .{ cc_result.stderr, e.text });
         return error.CcRejectedEmittedC;
     }
@@ -1306,7 +1306,7 @@ test "an arc program's retains and releases balance when compiled and run" {
     });
     defer gpa.free(run_result.stdout);
     defer gpa.free(run_result.stderr);
-    if (!run_result.term.success()) {
+    if (!run_result.term.eql(.success)) {
         std.debug.print(
             "emitted arc program did not exit cleanly (a released-too-early box typically aborts):\nstdout:\n{s}\nstderr:\n{s}\n",
             .{ run_result.stdout, run_result.stderr },

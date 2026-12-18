@@ -140,7 +140,7 @@ pub fn checkWhile(self: *Checker, stmt: *const ast.Stmt) Error!void {
 
     // Snapshot P_exit BEFORE invalidation poisons the jump bits.
     // Recorded after the poison so `after_loop` is not itself cleared.
-    var after_held: std.ArrayListUnmanaged(u32) = .empty;
+    var after_held: std.ArrayList(u32) = .empty;
     defer after_held.deinit(self.allocator);
     for (self.moved_paths.items[moved_before..]) |m| {
         if (m.binding >= first_loop_id) continue;
@@ -160,9 +160,9 @@ pub fn checkWhile(self: *Checker, stmt: *const ast.Stmt) Error!void {
     // Skip-revival `break` (2026-09-17). Only when no binding qualified
     // for a plain `after_loop`: a `break` live for one and dead for
     // another cannot both run and skip the releases after the loop.
-    var skip_held: std.ArrayListUnmanaged(u32) = .empty;
+    var skip_held: std.ArrayList(u32) = .empty;
     defer skip_held.deinit(self.allocator);
-    var skip_set: std.ArrayListUnmanaged(usize) = .empty;
+    var skip_set: std.ArrayList(usize) = .empty;
     defer skip_set.deinit(self.allocator);
     if (after_held.items.len == 0) {
         try self.collectSkipRevival(&frame, moved_before, moved_after_cond, exits_before, first_loop_id, &skip_held, &skip_set);
@@ -263,8 +263,8 @@ pub fn collectSkipRevival(
     moved_after_cond: usize,
     exits_before: usize,
     first_loop_id: u32,
-    held: *std.ArrayListUnmanaged(u32),
-    set: *std.ArrayListUnmanaged(usize),
+    held: *std.ArrayList(u32),
+    set: *std.ArrayList(usize),
 ) Error!void {
     var have_set = false;
     for (self.moved_paths.items[moved_before..]) |m| {
@@ -280,7 +280,7 @@ pub fn collectSkipRevival(
         for (self.dead.items) |d| {
             if (d.binding == m.binding) return self.clearSkip(held, set);
         }
-        var dead_here: std.ArrayListUnmanaged(usize) = .empty;
+        var dead_here: std.ArrayList(usize) = .empty;
         defer dead_here.deinit(self.allocator);
         for (self.exit_liveness.items[exits_before..]) |entry| {
             if (entry.kind != .jump or entry.binding != m.binding or entry.live) continue;
@@ -302,7 +302,7 @@ pub fn collectSkipRevival(
     // dead for some but not all was refused above by `sameKeys`.
 }
 
-pub fn clearSkip(_: *const Checker, held: *std.ArrayListUnmanaged(u32), set: *std.ArrayListUnmanaged(usize)) void {
+pub fn clearSkip(_: *const Checker, held: *std.ArrayList(u32), set: *std.ArrayList(usize)) void {
     held.clearRetainingCapacity();
     set.clearRetainingCapacity();
 }

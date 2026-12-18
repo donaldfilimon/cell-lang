@@ -263,7 +263,9 @@ cd "$(dirname "$0")/.." || exit 2
 
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
 ZIG=${ZIG:-zig}
-expected_zig="0.18.0-dev.120+9fe22a29b"
+# build.zig.zon is the one place the pin is written; a second copy here drifted.
+expected_zig=$(sed -n 's/^ *\.minimum_zig_version = "\([^"]*\)",.*/\1/p' build.zig.zon)
+[ -n "$expected_zig" ] || { printf "No .minimum_zig_version in build.zig.zon\n" >&2; exit 2; }
 actual_zig=$("$ZIG" version) || exit 2
 [ "$actual_zig" = "$expected_zig" ] || { printf "Expected Zig %s; found %s\n" "$expected_zig" "$actual_zig" >&2; exit 2; }
 CELL=${CELL:-./zig-out/bin/cell}
