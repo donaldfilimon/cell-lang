@@ -385,7 +385,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (command == .check) {
         var buf: [4096]u8 = undefined;
-        var fw: Io.File.Writer = .init(.stderr(), io, &buf);
+        var fw: Io.File.Writer = .initStreaming(.stderr(), io, &buf);
         var module = loadAndReport(arena, io, cwd, path, inv.graphOptions(), &fw) catch |err| {
             if (err == error.TypeError) std.process.exit(1);
             return err;
@@ -397,7 +397,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (command == .dump) {
         var buf: [4096]u8 = undefined;
-        var fw: Io.File.Writer = .init(.stderr(), io, &buf);
+        var fw: Io.File.Writer = .initStreaming(.stderr(), io, &buf);
         const graph = cell.loadGraph(arena, io, cwd, path, inv.graphOptions(), &fw.interface) catch |err| {
             try fw.interface.flush();
             if (cell.load_file.isDiagnosticError(err)) std.process.exit(1);
@@ -410,7 +410,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (command == .emit) {
         var err_buf: [4096]u8 = undefined;
-        var err_fw: Io.File.Writer = .init(.stderr(), io, &err_buf);
+        var err_fw: Io.File.Writer = .initStreaming(.stderr(), io, &err_buf);
 
         // Loaded rather than loadAndCheck, so the source buffer is still in
         // hand and a backend's `cannot lower` diagnostic renders with the
@@ -429,7 +429,7 @@ pub fn main(init: std.process.Init) !void {
         try err_fw.interface.flush();
 
         var buf: [8192]u8 = undefined;
-        var fw: Io.File.Writer = .init(.stdout(), io, &buf);
+        var fw: Io.File.Writer = .initStreaming(.stdout(), io, &buf);
         cell.emitFor(arena, &loaded.module, loaded.source, &fw.interface, target, &err_fw.interface) catch |err| {
             try fw.interface.flush();
             try err_fw.interface.flush();
@@ -466,7 +466,7 @@ fn buildOrRun(init: std.process.Init, cwd: Io.Dir, command: Command, inv: Invoca
     const arena = init.arena.allocator();
     const io = init.io;
     var err_buf: [4096]u8 = undefined;
-    var err_fw: Io.File.Writer = .init(.stderr(), io, &err_buf);
+    var err_fw: Io.File.Writer = .initStreaming(.stderr(), io, &err_buf);
     const err_w = &err_fw.interface;
 
     if (command == .run) {
@@ -685,10 +685,10 @@ fn testDir(init: std.process.Init, cwd: Io.Dir, dir: []const u8, options: cell.G
     const arena = init.arena.allocator();
     const io = init.io;
     var err_buf: [4096]u8 = undefined;
-    var err_fw: Io.File.Writer = .init(.stderr(), io, &err_buf);
+    var err_fw: Io.File.Writer = .initStreaming(.stderr(), io, &err_buf);
     const err_w = &err_fw.interface;
     var out_buf: [4096]u8 = undefined;
-    var out_fw: Io.File.Writer = .init(.stdout(), io, &out_buf);
+    var out_fw: Io.File.Writer = .initStreaming(.stdout(), io, &out_buf);
     const out_w = &out_fw.interface;
     defer out_w.flush() catch {};
     defer err_w.flush() catch {};
@@ -832,7 +832,7 @@ test "module-root arguments preserve order and are bounded without escaping slic
 
 fn printUsage(io: Io) !void {
     var buf: [1024]u8 = undefined;
-    var fw: Io.File.Writer = .init(.stderr(), io, &buf);
+    var fw: Io.File.Writer = .initStreaming(.stderr(), io, &buf);
     try fw.interface.writeAll(Usage);
     try fw.interface.flush();
 }
