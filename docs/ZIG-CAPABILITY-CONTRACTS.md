@@ -5,22 +5,20 @@ claim of feature parity. It preserves the full language, library, toolchain,
 self-hosting, LSP, highlighting, editor and native-platform objective.
 The full `comptime` design awaits written-spec approval independently.
 
-The 2026-10-08 baseline is Zig `0.18.0-dev.120+9fe22a29b`. The compiler pin has since moved to
-`0.18.0-dev.1708+99ab0934a`; this inventory has not been regenerated for it.
-Refreshing `tools/zig-parity.py` produced the same 6,266,467-byte inventory as
-the prior snapshot, SHA-256
-`1a1d06c4986f94be3ac633642df2f1c2de5a64aa9f6b86dbcb418030a929a9ef`.
+On 2026-12-19 two native macOS ARM64 extractions for Zig
+`0.18.0-dev.1708+99ab0934a` produced byte-identical 6,795,532-byte inventories
+with SHA-256
+`b4005ff03f2ed03c5d9e59d0bfc4bb400e533c90cf86753723287327e7fcf429`.
 The curated [coverage map](zig-parity-contracts.json) binds its partitions to
 that inventory, language reference, stdlib manifest and target manifest.
 
-The partitions account for all 355 extracted reference headings, 124 builtin
-headings, 92 public root declarations in `std.zig`, 30 compiler commands and
-31 stdlib directory families containing 564 files. Mechanical comparison
-found no missing, extra or duplicated entries in these partitions. This proves
-discovery coverage only: aliases, type-generated APIs, constraints, target
-conditions and semantic reachability remain to be resolved. The 28,243 public
-source declarations include nested/test-local declarations; they are not a
-count of reachable user APIs. See [inventory limitations](ZIG-PARITY.md).
+`python3 tools/zig-parity.py --check-contracts` verified partitions covering
+356 extracted reference headings, 124 builtin headings, 90 public root names
+in `std.zig`, 29 compiler help commands and 32 stdlib directory families
+containing 555 files. Compiler reflection confirmed all 90 root names.
+The 28,897 public source declarations include nested and test-local declarations.
+Aliases, type-generated APIs, constraints, target conditions and semantic
+reachability remain open. See [inventory limitations](ZIG-PARITY.md).
 
 ## Evidence rules
 
@@ -39,7 +37,7 @@ A Cell refusal proves a safe boundary; it does not satisfy positive parity.
 Cell syntax and ownership may differ, but every claimed equivalent capability
 needs an executable mapping rather than a similarly named declaration.
 
-The latest code receipt is `/private/tmp/cell-bits-release-gate.log` and `.exit`:
+The 2026-10-08 code receipt is `/private/tmp/cell-bits-release-gate.log` and `.exit`:
 exit 0, 882 library tests, 40 backend-answer programs, 70 AddressSanitizer
 programs and 608 signatures across 54 examples. Disclosed nonzero leak pins
 remain incompleteness evidence. This receipt qualifies native macOS cases,
@@ -100,9 +98,9 @@ restrictions and executable answer/diagnostic witnesses.
 
 ## Standard-library families
 
-`stdlib_root_groups` covers all 92 public source-root declarations, including
-aliases. `stdlib_file_groups` covers all 564 hashed source files through their
-31 directory families. A file's disposition must eventually distinguish
+`stdlib_root_groups` covers all 90 public source-root declarations, including
+aliases. `stdlib_file_groups` covers all 555 hashed source files through their
+32 directory families. A file's disposition must eventually distinguish
 reachable public APIs, aliases, generated types, target implementations,
 private helpers and test support. Group coverage is not semantic reachability.
 
@@ -172,9 +170,14 @@ primitive; the Cell driver/build/package algorithms still must be Cell.
 | build-exe/build-lib/build-obj/test-obj | C-only executable build; other artifact interfaces absent. | Executable/static/shared library/object/test object outputs, linking/exports/debug info and native/cross ABI validation. |
 | test/run | C-target directory-program driver and temporary run recipe. | Language test discovery, failures/skips, modes/filtering, argument/exit forwarding and resource cleanup. |
 | ast-check/fmt/reduce | Parse/type/borrow check and AST dump; formatter/reducer absent. | Parse-only diagnostics, canonical formatting/idempotence and semantics preservation, minimized reproducer retaining its failure. |
-| translate-c/cc/c++ | Partial foreign C ABI/host backend invocation; corresponding user tools absent. | Translation/foreign type semantics, flags/inputs/errors and qualified foreign compiler/backend boundaries. |
+| cc/c++ | Partial foreign C ABI/host backend invocation. Equivalent user tools are absent. | Foreign type semantics, flags, inputs, errors and qualified foreign compiler/backend boundaries. |
 | ar/dlltool/lib/objcopy/objdump/ranlib/rc | Absent equivalent Cell tool interfaces. | Archive/import-library/resource/object transformations, formats, symbols, deterministic outputs and failure atomicity. |
 | env/help/cache-cat/std/libc/targets/version/zen | Help/version and development inventory; other user-facing interfaces incomplete or absent. | Toolchain/cache introspection, SDK/libc/target manifests, current documentation discovery and accurate capability reporting. |
+
+The installed language reference still documents C translation. In this
+snapshot `zig --help` omits `translate-c` and `zig translate-c --help` directs
+users to a separate package. Translation remains part of the language
+qualification scope, outside the installed command count.
 
 `--target=c|llvm|mlir` selects a backend today; it is not a Zig target triple.
 The AAPCS64 classifier cannot establish Linux/Windows or other CPU ABI support.

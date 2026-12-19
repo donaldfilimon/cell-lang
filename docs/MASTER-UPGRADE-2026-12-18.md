@@ -17,6 +17,10 @@ Measured on native macOS ARM64 with `LLVM_BIN=/opt/homebrew/opt/llvm/bin`:
 `sh tools/check.sh` exited 0 with verdict `clean`. Swift stayed disabled, as
 the gate always runs.
 
-Not done: `docs/zig-parity-contracts.json` still describes the old snapshot.
-It binds hashes of that compiler's language reference and standard library, so
-it must be regenerated and its partitions reviewed, not relabelled.
+On 2026-12-19 the [coverage map](zig-parity-contracts.json) was regenerated
+and reviewed against this pin. The revised ranges account for the new
+reference layout. The std root adds `BitStackUnmanaged` and drops
+`ArrayListAligned`, `ArrayListAlignedUnmanaged` and `ArrayListUnmanaged`.
+The source tree adds the `spirv` directory family. The compiler omits
+`translate-c` from its help commands. See [inventory verification](ZIG-PARITY.md)
+for the reproducible check and its host-specific limits.

@@ -15,7 +15,8 @@ in the earlier full-language completion program.
 
 ## Implemented slices
 
-- Toolchain baseline: `0.18.0-dev.120+9fe22a29b`; existing manifest pin agrees.
+- The [December toolchain migration](../../MASTER-UPGRADE-2026-12-18.md)
+  moved the manifest and inventory to `0.18.0-dev.1708+99ab0934a`.
 - Reproducible installed language-reference, command, target, and std source
   inventory. Extraction tooling is Zig/Python bootstrap tooling, not self-hosted.
   See `docs/ZIG-PARITY.md` for its semantic completeness boundaries.
@@ -42,6 +43,11 @@ in the earlier full-language completion program.
   [capability contracts](../../ZIG-CAPABILITY-CONTRACTS.md).
 
 ## Qualification receipts
+
+On 2026-12-19 `python3 tools/zig-parity.py --check-contracts` verified the
+[updated partitions](../../ZIG-CAPABILITY-CONTRACTS.md). All 90 public names
+in the installed `std.zig` matched Zig's reflected root namespace. Resolving
+the operations available through those names remains open.
 
 On 2026-10-08, the final stable `tools/check.sh` run exited 0 with a
 `clean` verdict. It reported 865 library tests, checked the CLI/runtime test
