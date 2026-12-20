@@ -259,7 +259,11 @@
 
 set -u
 
-cd "$(dirname "$0")/.." || exit 2
+# When sourced by test-gate-integrity.sh, $0 names the test. It already
+# selected the checkout and owns its temporary directory and cleanup trap.
+if [ "${CELL_GATE_LIBRARY_ONLY:-0}" != 1 ]; then
+    cd "$(dirname "$0")/.." || exit 2
+fi
 
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
 ZIG=${ZIG:-zig}
@@ -269,8 +273,10 @@ expected_zig=$(sed -n 's/^ *\.minimum_zig_version = "\([^"]*\)",.*/\1/p' build.z
 actual_zig=$("$ZIG" version) || exit 2
 [ "$actual_zig" = "$expected_zig" ] || { printf "Expected Zig %s; found %s\n" "$expected_zig" "$actual_zig" >&2; exit 2; }
 CELL=${CELL:-./zig-out/bin/cell}
-TMP=$(mktemp -d) || exit 2
-trap 'rm -rf "$TMP"' EXIT
+if [ "${CELL_GATE_LIBRARY_ONLY:-0}" != 1 ]; then
+    TMP=$(mktemp -d) || exit 2
+    trap 'rm -rf "$TMP"' EXIT
+fi
 
 # ---- docs/OWNERSHIP.md R11 disclosed-leak constants, pinned by commit -----
 # Each number is the count this fixture produced when it was measured, over
@@ -485,11 +491,15 @@ LEAK_IR_STRING_CONVERSION_C=0
 LEAK_IR_STRING_CONVERSION_LLVM=0
 LEAK_IR_STRING_CONVERSION_MLIR=0
 # examples/owned_string.cell once, with its host (whose `take` frees the one
-# owned argument it is handed). Measured on first run: C ALLOC=9 FREE=9
-# LIVE=0 (and 0 leaks); LLVM and MLIR ALLOC=9 FREE=1 LIVE=8.
+# owned argument it is handed). At ad5984d the final print call prevented
+# HIR fallthrough cleanup. LLVM and MLIR went from 9/1/8 to 9/9/0 after
+# admitting direct scalar and void calls. C was already at 9/9/0.
 LEAK_OWNED_STRING_C=0
-LEAK_OWNED_STRING_LLVM=8
-LEAK_OWNED_STRING_MLIR=8
+LEAK_OWNED_STRING_LLVM=0
+LEAK_OWNED_STRING_MLIR=0
+# A separate shape: the original String and list buffers overwritten
+# through exclusive parameters still leak. All three measured 4/2/2.
+LEAK_EXCLUSIVE_AGGREGATES=2
 # IR step (b), indexing (2026-09-22): examples/leaks/ir_list_index.cell,
 # three owners per call (two host lists and an owned String), 1000 calls.
 # Indexing allocates nothing; terminal scalar-return cleanup frees the owners.
@@ -606,7 +616,10 @@ LEAK_FIELD_STORE_OLD=0
 # and a `break` inside an arm the same day: 0 on both witnesses
 # (ALLOC=4997 FREE=4997); with the String release emptied, 4997.
 LEAK_MATCH_STRING_TEMP=0
-LEAK_UNBOUND_LIST_TEMP=2000
+# At ad5984d all three backends left both buffers live in every iteration
+# (ALLOC=2000 FREE=0). A shared argument now releases its temporary owner
+# after use. Keep the zero pin and verify that the allocations still ran.
+LEAK_UNBOUND_LIST_TEMP=0
 # Early exits (2026-09-17): shapes refused before the divergence rule, so a
 # regression pin rather than a closed gap. Measured 0 on first run.
 LEAK_EARLY_RETURN=0
@@ -1635,7 +1648,6 @@ else
     run_c_leaks discarded_result "" "$LEAK_DISCARDED_RESULT" "discarded owned String results, CLOSED 2026-09-21; 2000 -> 0"
     run_c_leaks field_store_old "" "$LEAK_FIELD_STORE_OLD" "field store releases the old value, CLOSED 2026-09-21"
     run_c_leaks match_string_temp "" "$LEAK_MATCH_STRING_TEMP" "match on an owned String temporary, CLOSED 2026-09-17; 4997 -> 0"
-    run_c_leaks unbound_list_temp "" "$LEAK_UNBOUND_LIST_TEMP" "unbound list temporaries, disclosed 2026-09-17"
     run_c_leaks early_return "" "$LEAK_EARLY_RETURN" "early exits keep moves out of the merge, 2026-09-17; regression pin"
     run_c_leaks partial_nested_field "" "$LEAK_PARTIAL_NESTED_FIELD" "R16 residual nested partial field, CLOSED 2026-09-16 by recursive emitPartialRecordDrop; 1000 -> 0"
     run_c_leaks branch_field "" "$LEAK_BRANCH_FIELD" "R16 residual 1 at field granularity, CLOSED 2026-09-16 by branch-end field releases; 1000 -> 0"
@@ -1690,7 +1702,8 @@ else
                     || { fail "ir leaks: mlir link $ex"; return; }
                 bin="$TMP/irleak_${ex}_m" ;;
         esac
-        "$bin" > /dev/null 2> "$TMP/irleak_${ex}_$backend.stderr"
+        "$bin" > /dev/null 2> "$TMP/irleak_${ex}_$backend.stderr" \
+            || { fail "ir leaks $ex ($backend): program exited unsuccessfully"; return; }
         live=$(sed -n 's/^MALLOC_COUNTER ALLOC=[0-9]* FREE=[0-9]* LIVE=\([0-9][0-9]*\)$/\1/p' "$TMP/irleak_${ex}_$backend.stderr" | tail -1)
         if [ -z "$live" ]; then
             fail "ir leaks $ex ($backend): the malloc counter printed no MALLOC_COUNTER line"
@@ -1700,6 +1713,21 @@ else
             fail "ir leaks $ex ($backend) -> counter LIVE=$live, want $want (pinned $note; a DROP means an IR drop pass landed, a RISE is a regression)"
         fi
     }
+
+    for borrow_fixture in unbound_list_temp borrow_list_temp; do
+        case "$borrow_fixture" in
+            unbound_list_temp) borrow_src=examples/leaks/unbound_list_temp.cell; allocated=2000 ;;
+            borrow_list_temp) borrow_src=examples/borrow_list_temp.cell; allocated=15 ;;
+        esac
+        run_c_leaks "$borrow_fixture" "" "$LEAK_UNBOUND_LIST_TEMP" "temporary list borrows" "$borrow_src"
+        run_ir_leaks "$borrow_fixture" llvm "$LEAK_UNBOUND_LIST_TEMP" "temporary list borrows" "$borrow_src"
+        run_ir_leaks "$borrow_fixture" mlir "$LEAK_UNBOUND_LIST_TEMP" "temporary list borrows" "$borrow_src"
+        for report in "$TMP/leak_$borrow_fixture.stderr" "$TMP/irleak_${borrow_fixture}_llvm.stderr" "$TMP/irleak_${borrow_fixture}_mlir.stderr"; do
+            [ -f "$report" ] || continue  # Missing tools and failed runs report above.
+            grep -Fxq "MALLOC_COUNTER ALLOC=$allocated FREE=$allocated LIVE=0" "$report" \
+                || fail "leaks $(basename "$report"): expected $allocated balanced allocations"
+        done
+    done
 
     # New String witnesses; existing disclosed-leak constants are unchanged.
     for string_slice in ir_string_exits ir_string_discard ir_string_labels; do
@@ -1713,9 +1741,12 @@ else
     run_c_leaks ir_string_conversion "" "$LEAK_IR_STRING_CONVERSION_C" "C frees every converted String, 2026-09-17"
     run_ir_leaks ir_string_conversion llvm "$LEAK_IR_STRING_CONVERSION_LLVM" "terminal scalar-return cleanup plus the record field at scope end, 2026-09-30"
     run_ir_leaks ir_string_conversion mlir "$LEAK_IR_STRING_CONVERSION_MLIR" "terminal scalar-return cleanup plus the record field at scope end, 2026-09-30"
-    run_c_leaks owned_string examples/owned_string_host.c "$LEAK_OWNED_STRING_C" "C frees what the IR backends leak, 2026-09-17" examples/owned_string.cell
-    run_ir_leaks owned_string llvm "$LEAK_OWNED_STRING_LLVM" "the host frees take's argument; no IR drop pass, 2026-09-17" examples/owned_string.cell examples/owned_string_host.c
-    run_ir_leaks owned_string mlir "$LEAK_OWNED_STRING_MLIR" "the host frees take's argument; no IR drop pass, 2026-09-17" examples/owned_string.cell examples/owned_string_host.c
+    run_c_leaks owned_string examples/owned_string_host.c "$LEAK_OWNED_STRING_C" "owned String conversions and final call" examples/owned_string.cell
+    run_ir_leaks owned_string llvm "$LEAK_OWNED_STRING_LLVM" "owned String conversions and final call" examples/owned_string.cell examples/owned_string_host.c
+    run_ir_leaks owned_string mlir "$LEAK_OWNED_STRING_MLIR" "owned String conversions and final call" examples/owned_string.cell examples/owned_string_host.c
+    run_c_leaks exclusive_aggregates examples/exclusive_aggregates_host.c "$LEAK_EXCLUSIVE_AGGREGATES" "overwritten exclusive String and list" examples/exclusive_aggregates.cell
+    run_ir_leaks exclusive_aggregates llvm "$LEAK_EXCLUSIVE_AGGREGATES" "overwritten exclusive String and list" examples/exclusive_aggregates.cell examples/exclusive_aggregates_host.c
+    run_ir_leaks exclusive_aggregates mlir "$LEAK_EXCLUSIVE_AGGREGATES" "overwritten exclusive String and list" examples/exclusive_aggregates.cell examples/exclusive_aggregates_host.c
     run_c_leaks ir_list_index examples/ir_index_host.c "$LEAK_IR_LIST_INDEX_C" "two host lists and a String released at terminal return, 2026-09-24"
     run_ir_leaks ir_list_index llvm "$LEAK_IR_LIST_INDEX_LLVM" "terminal scalar-return cleanup releases two lists and a String, 2026-09-24" examples/leaks/ir_list_index.cell examples/ir_index_host.c
     run_ir_leaks ir_list_index mlir "$LEAK_IR_LIST_INDEX_MLIR" "terminal scalar-return cleanup releases two lists and a String, 2026-09-24" examples/leaks/ir_list_index.cell examples/ir_index_host.c
@@ -2078,10 +2109,17 @@ else
     # the runtime allocator and release called by that IR are. This catches
     # a duplicate/wrong release but is not whole-program IR instrumentation.
     if cc -fsanitize=address -g -c runtime/cell_rt.c -o "$TMP/san_drop_rt.o" 2>/dev/null; then
-      for drop_src in examples/ir_string_exits.cell examples/ir_string_discard.cell examples/ir_string_labels.cell examples/leaks/ir_fallthrough_string.cell examples/leaks/ir_reassign_string.cell examples/leaks/ir_fallthrough_list.cell examples/leaks/ir_list_literal.cell examples/leaks/ir_string_conversion.cell examples/leaks/ir_owned_string.cell examples/leaks/ir_return_in_loop.cell examples/leaks/ir_after_loop.cell examples/leaks/ir_skip_revival.cell examples/leaks/ir_unmoved_while.cell examples/leaks/ir_branch_field.cell examples/leaks/ir_nested_field.cell examples/leaks/ir_block_record.cell examples/leaks/ir_param_record.cell examples/leaks/ir_branch_nested.cell; do
+      for drop_src in examples/owned_string.cell examples/exclusive_aggregates.cell \
+          examples/borrow_list_temp.cell examples/leaks/unbound_list_temp.cell \
+          examples/ir_string_exits.cell examples/ir_string_discard.cell examples/ir_string_labels.cell examples/leaks/ir_fallthrough_string.cell examples/leaks/ir_reassign_string.cell examples/leaks/ir_fallthrough_list.cell examples/leaks/ir_list_literal.cell examples/leaks/ir_string_conversion.cell examples/leaks/ir_owned_string.cell examples/leaks/ir_return_in_loop.cell examples/leaks/ir_after_loop.cell examples/leaks/ir_skip_revival.cell examples/leaks/ir_unmoved_while.cell examples/leaks/ir_branch_field.cell examples/leaks/ir_nested_field.cell examples/leaks/ir_block_record.cell examples/leaks/ir_param_record.cell examples/leaks/ir_branch_nested.cell; do
         drop_name=$(basename "$drop_src" .cell)
         drop_expected=1000
+        drop_host=""
         case "$drop_name" in
+            owned_string) drop_expected=44; drop_host=examples/owned_string_host.c ;;
+            exclusive_aggregates) drop_expected=7320; drop_host=examples/exclusive_aggregates_host.c ;;
+            borrow_list_temp) drop_expected=146 ;;
+            unbound_list_temp) drop_expected=501500 ;;
             ir_string_exits) drop_expected=8000 ;;
             ir_string_labels) drop_expected=4000 ;;
             ir_list_literal) drop_expected=500500 ;;
@@ -2090,7 +2128,7 @@ else
         esac
         if $CELL emit --target=llvm "$drop_src" > "$TMP/san_drop.ll" 2>/dev/null \
             && cc -Wno-override-module -x ir "$TMP/san_drop.ll" -c -o "$TMP/san_drop_l.o" 2>/dev/null \
-            && cc -fsanitize=address "$TMP/san_drop_l.o" "$TMP/san_drop_rt.o" -o "$TMP/san_drop_l" 2>/dev/null; then
+            && cc -fsanitize=address -I runtime "$TMP/san_drop_l.o" "$TMP/san_drop_rt.o" $drop_host -o "$TMP/san_drop_l" 2>/dev/null; then
             ASAN_OPTIONS=detect_leaks=0 "$TMP/san_drop_l" > "$TMP/san_drop_l.out" 2> "$TMP/san_drop_l.err"
             st=$?
             asan_ran=$((asan_ran + 1))
@@ -2109,7 +2147,7 @@ else
                 if [ -n "$pipeline" ] \
                     && mlir_to_llvm "$TMP/san_drop.mlir" "$pipeline" "$TMP/san_drop_low.mlir" "$TMP/san_drop_m.ll" "$TMP/san_drop_m" \
                     && "$LLVM_BIN/llc" -filetype=obj "$TMP/san_drop_m.ll" -o "$TMP/san_drop_m.o" 2>/dev/null \
-                    && cc -fsanitize=address "$TMP/san_drop_m.o" "$TMP/drv.c" "$TMP/san_drop_rt.o" -o "$TMP/san_drop_m" 2>/dev/null; then
+                    && cc -fsanitize=address -I runtime "$TMP/san_drop_m.o" "$TMP/drv.c" "$TMP/san_drop_rt.o" $drop_host -o "$TMP/san_drop_m" 2>/dev/null; then
                     ASAN_OPTIONS=detect_leaks=0 "$TMP/san_drop_m" > "$TMP/san_drop_m.out" 2> "$TMP/san_drop_m.err"
                     st=$?
                     asan_ran=$((asan_ran + 1))

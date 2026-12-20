@@ -367,6 +367,15 @@ pub fn emitMatch(self: *Generator, m: anytype, dest: ?Dest, indent: usize) EmitE
     const scrut_inner = unwrapAnnotated(m.scrutinee);
     const scrut_is_temp = scrut_inner.kind != .ident and scrut_inner.kind != .field;
     const tracks_temp = scrut_is_temp and ownsTempScrutinee(scrut_inner, scrut_ty);
+    try self.writeIndent(indent);
+    try out.writeAll("{\n");
+    try self.writeIndent(indent + 1);
+    try self.writeDecl(scrut_ty, temp);
+    try out.writeAll(" = ");
+    try self.emitExpr(m.scrutinee, indent + 1);
+    try out.writeAll(";\n");
+    // A return from a call argument inside the scrutinee must release
+    // already captured arguments, without freeing this uninitialized slot.
     if (tracks_temp) {
         try self.owning_temps.append(self.arena, .{
             .name = temp,
@@ -378,13 +387,6 @@ pub fn emitMatch(self: *Generator, m: anytype, dest: ?Dest, indent: usize) EmitE
         _ = self.owning_temps.pop();
     };
 
-    try self.writeIndent(indent);
-    try out.writeAll("{\n");
-    try self.writeIndent(indent + 1);
-    try self.writeDecl(scrut_ty, temp);
-    try out.writeAll(" = ");
-    try self.emitExpr(m.scrutinee, indent + 1);
-    try out.writeAll(";\n");
     // -Wunused-variable is part of -Wall. The temporary is read only by a
     // non-default pattern test or copied into a binding arm, so a match
     // whose reached arms are all `_` (a leading `_`, or `_ if g` guards)
@@ -634,6 +636,11 @@ pub fn emitDiscarded(self: *Generator, e: *const ast.Expr, indent: usize) EmitEr
     try self.writeIndent(indent);
     switch (inner.kind) {
         .call => |c| try self.emitCallValued(c, indent, false),
+        .index => |ix| {
+            // A temporary list reader yields its optional after cleanup.
+            try self.writer.writeAll("(void)");
+            try self.emitIndex(ix, indent);
+        },
         else => try self.emitExpr(e, indent),
     }
     try self.writer.writeAll(";\n");

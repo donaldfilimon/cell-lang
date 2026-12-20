@@ -549,6 +549,9 @@ pub const Expr = struct {
             modes: []ArgMode,
             /// Declared ownership of the call result, or owned when unresolved.
             ret_ownership: Ownership,
+            /// Release temporary arguments after the call has produced its
+            /// result. Keep the call itself visible to conversion and discard.
+            after: []const Stmt = &.{},
         },
         field: struct { base: *Expr, sel: FieldSel },
         struct_lit: struct { name: []const u8, fields: []Expr },
@@ -756,6 +759,9 @@ const Lowerer = struct {
     /// loop's body opened. A jump leaving that loop releases the owners
     /// declared from this index on and still in scope at the jump.
     loop_scope_starts: std.ArrayList(usize) = .empty,
+    /// Owned temporaries already evaluated by enclosing calls. A later
+    /// argument can leave the call before it reaches its normal cleanup.
+    call_temps: std.ArrayList(struct { release: Stmt, loop_depth: usize }) = .empty,
 
     /// The declared return type of the function being lowered: the expected
     /// type of a `return Ok(..)`/`return Err(..)`, which has no type of its own.
@@ -919,8 +925,10 @@ const Lowerer = struct {
     /// an unmoved owner is not on `while.after`, and a moved one is skipped
     /// here because `wasMoved` is set. A field assignment is allowed through
     /// so a direct record's remaining fields can be released at this exit;
-    /// the assignment itself is not rewritten. A `match` or any other statement
-    /// still leaves that release out. A body whose length no longer matches
+    /// the assignment itself is not rewritten. A direct call statement may
+    /// still read or move an owner. Its result must need no cleanup, and
+    /// the exit checks below still exclude transferred owners. A `match` or
+    /// other statement stays outside this pass. A body whose length no longer matches
     /// the AST cannot be zipped with it and must be kept as lowered.
     /// Evaluate replacements and the return value before releasing confirmed
     /// live owners at the exit.
@@ -955,7 +963,11 @@ const Lowerer = struct {
                     }
                 },
                 .expr => |ex| {
-                    if (ex.kind != .if_expr) return body;
+                    if (ex.kind == .if_expr) continue;
+                    if (ex.kind != .call or lowered.kind != .expr) return body;
+                    const call = lowered.kind.expr;
+                    if (call.kind != .call or call.kind.call.symbol == null) return body;
+                    if (call.ty != .unit and call.ty != .boolean and !call.ty.isNumeric()) return body;
                 },
                 else => return body,
             }
@@ -1233,6 +1245,7 @@ const Lowerer = struct {
         if (self.identity_failed) return;
         const loops = self.loop_scope_starts.items.len;
         if (n >= loops) return;
+        if (kind == .jump) try self.appendCallExits(out, loops - n);
         const start = self.loop_scope_starts.items[loops - 1 - n];
         var i = self.scope.items.len;
         while (i > start) {
@@ -1272,6 +1285,7 @@ const Lowerer = struct {
             return;
         }
         var drops: std.ArrayList(Stmt) = .empty;
+        try self.appendCallExits(&drops, 0);
         var i = self.scope.items.len;
         while (i > 0) {
             i -= 1;
@@ -2356,6 +2370,51 @@ const Lowerer = struct {
         }
     }
 
+    /// Capture in the argument itself so earlier effects happen first and
+    /// the named owner never enters the ordinary lexical drop pass. R8 keeps
+    /// the shared view inside the call. A place, branch or user-written
+    /// block may alias a surviving owner and must not be released here.
+    fn borrowListTemp(self: *Lowerer, source: *const ast.Expr, value: *Expr) LowerError!void {
+        if (self.facts == null or self.identity_failed or value.own != .owned) return;
+        if (value.ty != .list or !scalarListElement(value.ty.list.*)) return;
+        var inner = source;
+        while (inner.kind == .annotated) inner = inner.kind.annotated.value;
+        switch (inner.kind) {
+            .call => if (value.kind != .call or value.kind.call.ret_ownership != .owned) return,
+            .list_lit => |items| if (items.len == 0) return,
+            else => return,
+        }
+        const slot = try self.branchScratch(value);
+        const place: Expr = .{ .ty = value.ty, .span = value.span, .own = .owned, .kind = .{ .ref = slot } };
+        const capture = try self.arena.alloc(Stmt, 1);
+        capture[0] = .{ .span = value.span, .kind = .{ .let = .{ .slot = slot, .value = value.* } } };
+        value.kind = .{ .block = .{ .stmts = capture, .tail = try self.box(place) } };
+        const release = try self.runtimeCall(.slice_free, value.span, &.{place});
+        try self.call_temps.append(self.arena, .{
+            .release = .{ .span = value.span, .kind = .{ .expr = release } },
+            .loop_depth = self.loop_scope_starts.items.len,
+        });
+        self.drop_inserted = true;
+    }
+
+    fn appendCallExits(self: *Lowerer, out: *std.ArrayList(Stmt), min_depth: usize) LowerError!void {
+        var i = self.call_temps.items.len;
+        while (i > 0) {
+            i -= 1;
+            const t = self.call_temps.items[i];
+            if (t.loop_depth < min_depth) break;
+            try out.append(self.arena, t.release);
+        }
+    }
+
+    fn callDrops(self: *Lowerer, mark: usize) LowerError![]const Stmt {
+        const temps = self.call_temps.items[mark..];
+        if (temps.len == 0) return &.{};
+        const after = try self.arena.alloc(Stmt, temps.len);
+        for (temps, 0..) |t, i| after[temps.len - 1 - i] = t.release;
+        return after;
+    }
+
     /// `a[i]` as a call to the bounds-checked runtime reader C calls. The
     /// reader is picked from the base's HIR type, naming every accepted
     /// element; anything else is refused, as is an `arc` base (no retain or
@@ -2363,7 +2422,10 @@ const Lowerer = struct {
     /// base goes through `convertTo`, so an owned place becomes a view and an
     /// owned temporary stays owning, which the emitters' `fits` refuses.
     fn lowerIndex(self: *Lowerer, e: *const ast.Expr, base_ast: *const ast.Expr, index_ast: *const ast.Expr) LowerError!Expr {
+        const mark = self.call_temps.items.len;
+        defer self.call_temps.shrinkRetainingCapacity(mark);
         var base = try self.lowerExpr(base_ast);
+        try self.borrowListTemp(base_ast, &base);
         const index = try self.lowerExprIn(index_ast, types.t_int);
         if (base.own == .arc) {
             try self.cannotLower(e.span, "indexing an 'arc' value (no retain or release in the IR backends)");
@@ -2388,7 +2450,9 @@ const Lowerer = struct {
             },
         };
         if (id == .str_byte_at) base = try self.convertTo(base, types.t_string, .shared);
-        return self.runtimeCall(id, e.span, &.{ base, index });
+        var reader = try self.runtimeCall(id, e.span, &.{ base, index });
+        reader.kind.call.after = try self.callDrops(mark);
+        return reader;
     }
 
     /// A non-empty scalar list is a value block: start with an empty owned
@@ -2463,6 +2527,8 @@ const Lowerer = struct {
     }
 
     fn lowerCall(self: *Lowerer, span: Span, callee: *const ast.Expr, args: []const ast.Expr) LowerError!Expr {
+        const mark = self.call_temps.items.len;
+        defer self.call_temps.shrinkRetainingCapacity(mark);
         var symbol: ?[]const u8 = null;
         var sig: ?Sig = null;
         if (callee.kind == .ident) {
@@ -2506,6 +2572,7 @@ const Lowerer = struct {
             // refuse, as C leaves it for `cc` (codegen's `want.pointer`).
             if (param_ty) |pt| if (param_mode != .exclusive) {
                 lowered_args[i] = try self.convertTo(lowered_args[i], pt, param_mode);
+                if (param_mode == .shared and pt == .list) try self.borrowListTemp(a, &lowered_args[i]);
             };
             modes[i] = .{ .param = param_mode, .written = written };
         }
@@ -2528,6 +2595,7 @@ const Lowerer = struct {
                 .args = lowered_args,
                 .modes = modes,
                 .ret_ownership = ret_ownership,
+                .after = try self.callDrops(mark),
             } },
         };
     }

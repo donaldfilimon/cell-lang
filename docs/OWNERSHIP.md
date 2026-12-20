@@ -1302,11 +1302,20 @@ shapes keep the old behaviour and stay disclosed leaks: a store through an
 `exclusive` root, a record, `T?` or `Result` field, and a store after a loop
 has moved the root.
 
-**OPEN, pinned at 2000: an unbound owned list temporary in a `shared`
-position** (`368266a`). `bytes_len(make())` and `bytes_at(make(), 0)` each
-build a heap list that C never frees (the fixture measures C); this is the list case
-of "nothing drops a call temporary". `examples/leaks/unbound_list_temp.cell`
-(1000 calls, two lists each) pins it, so closing it makes the number drop.
+**Closed for direct calls and scalar list literals on 2026-12-19.**
+In `examples/leaks/unbound_list_temp.cell` the calls `bytes_len(make())`
+and `bytes_at(make(), 0)` borrow an owned list until the reader returns.
+At `ad5984d` C, LLVM and MLIR each left 2000 allocations live across
+1000 iterations. Each now frees all 2000 and still prints 501500.
+
+The caller saves the temporary while evaluating that argument. It releases
+the buffer after saving the reader's result, or before an early exit in a
+later argument. Indexing uses the same lifetime. C tracks the owners with
+its temporary scrutinees. HIR gives the capture a scratch slot outside
+ordinary lexical drops and records the cleanup on the call. Named places
+keep their own lifetime. An owned argument transfers its value to the
+callee. This rule does not cover a branch or block that may yield an
+existing place, or a list whose elements need their own drop glue.
 
 **Before shared HIR cleanup, the IR backends inserted no releases (measured
 2026-09-17).** Both
@@ -1427,11 +1436,20 @@ was released: `ir_string_conversion` measured 9000 live allocations over
 1000 calls. Terminal scalar-return cleanup reduced that pin to 1000.
 The scope-end field walk then released the record-owned field, and the
 pin is 0. C was already zero.
-`examples/owned_string.cell` with its host remains C 0 and LLVM/MLIR 8,
-while `ir_owned_string` now pins zero. A separate C and IR defect persists:
-a write through an `exclusive String` borrow overwrites the old buffer
-without releasing it. The narrow cleanup slices above do not address that
-write-through path.
+In `examples/owned_string.cell` the final `print_int` call previously
+prevented HIR from inserting any of the caller's releases. At `ad5984d`
+LLVM and MLIR freed only the host's allocation. Direct call statements
+returning a scalar or unit now preserve the ordinary exit cleanup and
+String replacement releases. The caller still skips moved values.
+All three backends print 44 and free all nine allocations.
+
+**Open on all three backends.** `examples/exclusive_aggregates.cell` prints
+7320 with four allocations, two frees and two live blocks. The caller frees
+the final values. The original String and list disappear when the callee
+overwrites each through an `exclusive` parameter. Section 7 of `cell_rt.h`
+permits mutation and forbids the callee from freeing its borrow. A release
+must distinguish whole-value replacement from an in-place mutation or
+reallocation. Gate stage 7 now tracks the two original buffers.
 
 **IR step (b), indexing, landed 2026-09-22 on the same terms.** An index is a
 call to the bounds-checked runtime reader C calls, and allocates nothing, so
@@ -2054,9 +2072,8 @@ scrutinee. A program exercising five of them at once runs clean under
 AddressSanitizer and UndefinedBehaviorSanitizer, and its `leaks` output
 accounts for exactly the three disclosed leaks above and nothing else. (That
 was measured when the "Still broken" table held three rows; it has been empty
-since 2026-09-16. The C leaks still open are pinned in `tools/check.sh`'s
-leaks stage, `unbound_list_temp` at 2000 among them, and the IR backends
-leak every owned String they build.) Two
+since 2026-09-16. Current leak measurements live in `tools/check.sh`.
+The `unbound_list_temp` case described above now pins zero.) Two
 value paths cannot be reached at all today for an unrelated reason:
 typecheck gives every `if`-expression the type `()`, so an if-derived value
 cannot flow into a typed parameter or an annotated binding, and the

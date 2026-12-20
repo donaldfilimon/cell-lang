@@ -1,0 +1,67 @@
+// Temporary lists live through one call or index. Named owners remain usable.
+// EXPECT-OUTPUT: 146
+
+pub fn print_int(copy value: Int);
+
+pub fn pair(copy n: Int) -> owned [Int] {
+    return [n, n + 1]
+}
+
+pub fn or_zero(copy x: Int?) -> Int {
+    return match x { Some(n) => n, None => 0, }
+}
+
+pub fn first(shared xs: [Int]) -> Int { return or_zero(xs[0]) }
+pub fn take(owned xs: [Int]) -> Int { return first(xs) }
+
+pub fn add(shared a: [Int], shared b: [Int]) -> Int {
+    return first(a) + first(b)
+}
+
+pub fn nested(shared xs: [Int]) -> [Int] { return pair(first(xs)) }
+
+pub fn discard() {
+    first(shared pair(90))
+}
+
+pub fn plus(shared xs: [Int], copy n: Int) -> Int {
+    return first(xs) + n
+}
+
+// The first argument is already live when the next argument jumps.
+pub fn escape(copy stop: Bool) -> Int {
+    return plus(pair(5), {
+        if stop { return 8 }
+        2
+    })
+}
+
+pub fn loop_escape() -> Int {
+    var copy i = 0
+    var copy total = 0
+    while i < 4 {
+        i = i + 1
+        let copy v = plus(pair(i), {
+            if i == 2 { continue }
+            if i == 3 { break }
+            3
+        })
+        total = total + v
+    }
+    return total
+}
+
+pub fn check_borrows() -> Int {
+    let owned xs = pair(10)
+    let copy a = add(shared pair(20), shared [30])
+    let copy b = first(nested(pair(40)))
+    let copy c = or_zero(pair(1)[1]) + or_zero([3, 4][0])
+    let copy d = or_zero(pair(1)[99])
+    let copy e = take(owned pair(12))
+    return a + b + c + d + e + first(xs) + first(xs)
+}
+
+pub fn main() {
+    discard()
+    print_int(check_borrows() + escape(true) + escape(false) + loop_escape())
+}

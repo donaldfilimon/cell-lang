@@ -22,9 +22,9 @@
 // only: the LLVM and MLIR backends refused every line below. The conversion
 // is a call to `cell_string_from_str`, a real runtime symbol, and hir.lower
 // now inserts it at each of the eight positions, so both IR backends make the
-// same copy C does and print the same 44. They have no drop pass, so they
-// free none of the eight: gate stage 7 pins that (C 0, LLVM and MLIR 8, the
-// host's `take` freeing the ninth allocation), and
+// same copy C does and print the same 44. HIR releases the eight caller
+// allocations across the replacement and function exit. The host's `take`
+// frees the ninth. Gate stage 7 pins zero live allocations, and
 // examples/leaks/ir_string_conversion.cell loops the same positions.
 //
 // It prints 44, which is 2+3+4+5+6+7+8+9: the byte length of each of the

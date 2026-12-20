@@ -108,9 +108,8 @@ Turning a borrowed view into an owning `String` is a call to
 `cell_string_from_str`, which is a real runtime symbol (this paragraph used
 to say every such constructor was `static inline`; that is true of
 `cell_str_from_parts` and friends, not of this one). `hir.lower` inserts the
-call at each declared destination for both IR backends. Neither IR backend
-frees the result yet: `examples/leaks/README.md` records the pinned
-counts.
+call at each declared destination for both IR backends. The host and the
+caller now release all nine allocations. See [the measured leak counts](leaks/README.md).
 
 `optionals.cell` (prints 43), `results.cell` (prints 9) and
 `results_wide.cell` (prints -8999999983, a 64-bit error) run on all three
@@ -228,6 +227,7 @@ are not.
 | `ir_index.cell` | every index reader and base form, lists from `ir_index_host.c`; prints 1838 through C, LLVM and MLIR (IR step (b), 2026-09-22) |
 | `ir_list_literal.cell` | all five scalar list writers, return, owned argument, reassignment and loop local; prints 15157 through all three backends (IR step (d), 2026-09-24) |
 | `ir_list_order.cell` | host-observed source-order, exactly-once element evaluation; prints 246 through all three backends |
+| `borrow_list_temp.cell` | Borrowed scalar-list calls, literals and indexes, with an early return and loop jumps in later arguments. The answer is 146 on C, LLVM and MLIR. |
 | `early_return.cell` | an `if` branch or `match` arm that always leaves keeps its moves out of the code after it; prints 1124 through all three backends |
 | `results_wide.cell` | 16-byte per-pair Results with a 64-bit error; prints -8999999983 through all three backends |
 | `results_small.cell` | 8-byte and 2-byte per-pair Results crossing calls in one word; prints 7533 through all three backends |

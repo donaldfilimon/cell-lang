@@ -19,6 +19,7 @@ const unwrapAnnotated = cg_helpers.unwrapAnnotated;
 const isPlace = cg_helpers.isPlace;
 const resultBase = cg_helpers.resultBase;
 const listReader = cg_helpers.listReader;
+const listOptional = cg_helpers.listOptional;
 const endsInJump = cg_helpers.endsInJump;
 const blockExit = cg_helpers.blockExit;
 const collectIdents = cg_helpers.collectIdents;
@@ -317,6 +318,25 @@ pub fn emitExpr(self: *Generator, e: *const ast.Expr, indent: usize) EmitError!v
 pub fn emitIndex(self: *Generator, ix: anytype, indent: usize) EmitError!void {
     const out = self.writer;
     const base_ty = try self.inferExpr(ix.base);
+    if (try freshList(self, ix.base, base_ty)) {
+        const item = try self.nextTemp();
+        const result = try self.nextTemp();
+        const mark = self.owning_temps.items.len;
+        defer self.owning_temps.shrinkRetainingCapacity(mark);
+        try out.writeAll("({\n");
+        try captureArg(self, ix.base, base_ty, .{ .name = item, .kind = .list }, indent + 1);
+        try self.writeIndent(indent + 1);
+        try out.print("{s} {s} = {s}({s}, ", .{
+            listOptional(base_ty.elem.?.text).?, result, listReader(base_ty.elem), item,
+        });
+        try self.emitArgLike(ix.index, CType.int64, indent + 1);
+        try out.writeAll(");\n");
+        try self.emitTempRelease(indent + 1, base_ty, item);
+        try self.writeIndent(indent + 1);
+        try out.print("{s};\n", .{result});
+        try self.writeIndent(indent);
+        return out.writeAll("})");
+    }
     if (base_ty.shape == .str or base_ty.shape == .string) {
         try out.writeAll("cell_str_byte_at(");
         try self.emitArgLike(ix.base, CType.str, indent);
@@ -462,7 +482,57 @@ pub fn emitUnary(self: *Generator, op: ast.UnaryOp, operand: *const ast.Expr, in
     }
 }
 
-/// A call, with R11's missing release for an UNBOUND `arc` temporary.
+/// Only a fresh, owned list of scalars can be released by the borrowing
+/// expression. A shared list has the same ABI as an owned one. Check the
+/// producer's declared ownership as well as the element type. A block or
+/// match can yield an existing place, so it is never evidence of freshness.
+fn freshList(self: *Generator, arg: *const ast.Expr, want: CType) Alloc!bool {
+    if (want.shape != .slice or want.pointer) return false;
+    const elem = want.elem orelse return false;
+    if (listOptional(elem.text) == null) return false;
+    return switch (unwrapAnnotated(arg).kind) {
+        .list_lit => |items| items.len != 0,
+        .call => |c| blk: {
+            const callee = try self.resolveCallee(c.callee, c.args.len);
+            const def = callee.def orelse return false;
+            const ret = def.return_type orelse return false;
+            break :blk switch (ret) {
+                .list => true,
+                .ref => |r| r.ownership == .owned and r.inner.* == .list,
+                else => false,
+            };
+        },
+        else => false,
+    };
+}
+
+const CallArg = struct {
+    name: []const u8,
+    kind: enum { value, arc, list },
+};
+
+fn captureArg(self: *Generator, arg: *const ast.Expr, want: CType, temp: CallArg, indent: usize) EmitError!void {
+    const ty = if (temp.kind == .arc) CType.arc else want;
+    try self.writeIndent(indent);
+    try self.writeDecl(ty, temp.name);
+    try self.writer.writeAll(" = ");
+    if (temp.kind == .arc) {
+        try self.emitExpr(arg, indent);
+    } else {
+        // In particular a list literal needs the declared element type.
+        try self.emitArgLike(arg, ty, indent);
+    }
+    try self.writer.writeAll(";\n");
+    // A later argument may leave by a return or labelled loop jump.
+    if (temp.kind != .value) try self.owning_temps.append(self.arena, .{
+        .name = temp.name,
+        .ty = ty,
+        .loop_depth = self.loop_marks.items.len,
+    });
+}
+
+/// Keep unbound `arc` handles and fresh shared list arguments alive through
+/// the borrowing call. The R11 rationale below applies to the handle case.
 ///
 /// `inspect(shared fresh())` used to emit
 /// `cell_inspect(cell_string_as_str((const cell_string_t *)cell_fresh().ptr))`.
@@ -526,37 +596,33 @@ pub fn emitCallValued(self: *Generator, c: anytype, indent: usize, value_used: b
     const out = self.writer;
     const callee = try self.resolveCallee(c.callee, c.args.len);
 
-    // Pre-scan. `temps[i]` is the hoisted handle's C name, or null for
-    // an argument that is emitted in place. Only a callee with a
-    // declaration has parameter types, so only it can need one.
-    var temps: []const ?[]const u8 = &.{};
+    const def = callee.def orelse return self.writeCallExpr(c, callee, &.{}, indent);
+    if (c.args.len != def.params.len) return self.writeCallExpr(c, callee, &.{}, indent);
+    const temps = try self.arena.alloc(CallArg, c.args.len);
     var hoisted = false;
-    if (callee.def) |def| {
-        const scan = try self.arena.alloc(?[]const u8, c.args.len);
-        @memset(scan, null);
-        for (c.args, 0..) |_, i| {
-            if (i >= def.params.len) continue;
-            const p = def.params[i];
-            const want = try self.lowerType(&p.ty, p.ownership);
-            if (!try self.needsArcTemp(&c.args[i], want)) continue;
-            scan[i] = try self.nextTemp();
-            hoisted = true;
-        }
-        temps = scan;
+    for (c.args, def.params, temps) |*arg, p, *temp| {
+        const want = try self.lowerType(&p.ty, p.ownership);
+        temp.* = .{ .name = "", .kind = .value };
+        if (try self.needsArcTemp(arg, want)) {
+            temp.kind = .arc;
+        } else if (p.ownership == .shared and try freshList(self, arg, want)) {
+            temp.kind = .list;
+        } else continue;
+        hoisted = true;
     }
 
     if (!hoisted) return try self.writeCallExpr(c, callee, &.{}, indent);
 
-    const def = callee.def.?;
     const ret = if (def.return_type) |rt| try self.lowerType(&rt, .owned) else CType.void_type;
 
+    // Capturing only the owners would move their effects ahead of earlier
+    // arguments and visit their bindings out of borrow-checker order.
+    const mark = self.owning_temps.items.len;
+    defer self.owning_temps.shrinkRetainingCapacity(mark);
     try out.writeAll("({\n");
-    for (c.args, 0..) |_, i| {
-        const name = temps[i] orelse continue;
-        try self.writeIndent(indent + 1);
-        try out.print("cell_arc_t {s} = ", .{name});
-        try self.emitExpr(&c.args[i], indent + 1);
-        try out.writeAll(";\n");
+    for (c.args, def.params, temps) |*arg, p, *temp| {
+        temp.name = try self.nextTemp();
+        try captureArg(self, arg, try self.lowerType(&p.ty, p.ownership), temp.*, indent + 1);
     }
 
     // A void call, and a call whose value is discarded, both leave the
@@ -575,12 +641,11 @@ pub fn emitCallValued(self: *Generator, c: anytype, indent: usize, value_used: b
     try out.writeAll(";\n");
 
     // Reverse hoist order, matching `pendingDrops`.
-    var i = c.args.len;
-    while (i > 0) {
+    var i = self.owning_temps.items.len;
+    while (i > mark) {
         i -= 1;
-        const name = temps[i] orelse continue;
-        try self.writeIndent(indent + 1);
-        try out.print("cell_arc_drop({s});\n", .{name});
+        const temp = self.owning_temps.items[i];
+        try self.emitTempRelease(indent + 1, temp.ty, temp.name);
     }
     if (result) |name| {
         try self.writeIndent(indent + 1);
@@ -591,13 +656,13 @@ pub fn emitCallValued(self: *Generator, c: anytype, indent: usize, value_used: b
 }
 
 /// The call itself. `temps` may be empty, in which case this emits what
-/// `emitCall` always emitted, byte for byte; otherwise a non-null entry
-/// replaces that argument's handle with the hoisted temporary's name.
+/// `emitCall` always emitted, byte for byte. Otherwise the arguments have
+/// already been evaluated and only the ARC handles need a view conversion.
 pub fn writeCallExpr(
     self: *Generator,
     c: anytype,
     callee: Callee,
-    temps: []const ?[]const u8,
+    temps: []const CallArg,
     indent: usize,
 ) EmitError!void {
     const out = self.writer;
@@ -613,16 +678,18 @@ pub fn writeCallExpr(
         if (callee.def) |def| {
             if (i < def.params.len) {
                 const p = def.params[i];
-                const want = try self.lowerType(&p.ty, p.ownership);
                 if (i < temps.len) {
-                    if (temps[i]) |name| {
-                        const emitted = try self.emitUnbox(arg, name, want, indent);
+                    if (temps[i].kind == .arc) {
+                        const want = try self.lowerType(&p.ty, p.ownership);
+                        const emitted = try self.emitUnbox(arg, temps[i].name, want, indent);
                         // `needsArcTemp` already required `unboxable`.
                         std.debug.assert(emitted);
-                        continue;
+                    } else {
+                        try out.writeAll(temps[i].name);
                     }
+                    continue;
                 }
-                try self.emitArgLike(arg, want, indent);
+                try self.emitArgLike(arg, try self.lowerType(&p.ty, p.ownership), indent);
                 continue;
             }
         }

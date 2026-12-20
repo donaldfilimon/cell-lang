@@ -772,6 +772,45 @@ test "checked HIR releases a live owned String on simple fallthrough" {
     try std.testing.expectEqual(body[0].kind.let.slot, body[1].kind.expr.kind.call.args[0].kind.ref);
 }
 
+test "checked HIR call statement preserves releases after the last read and skips transfers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn read(shared text: String);
+        \\pub fn consume(owned text: String);
+        \\pub fn f(owned transferred: String) {
+        \\    let owned kept: String = "kept"
+        \\    read(shared kept)
+        \\    consume(owned transferred)
+        \\    read(shared kept)
+        \\}
+    );
+    const body = f.body.?;
+    const kept = body[0].kind.let.slot;
+    try std.testing.expectEqual(1, countTopLevelFrees(body, "cell_string_free", kept));
+    try std.testing.expectEqual(0, countTopLevelFrees(body, "cell_string_free", 0));
+    try std.testing.expect(stmtFreesSlot(body[body.len - 1], "cell_string_free", kept));
+}
+
+test "checked HIR call statement preserves replacement and record cleanup" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub struct Tag { owned name: String }
+        \\pub fn read(shared text: String);
+        \\pub fn f() {
+        \\    let owned tag: Tag = Tag { name: "kept" }
+        \\    var owned s: String = "old"
+        \\    s = "new"
+        \\    read(shared tag.name)
+        \\    read(shared s)
+        \\}
+    );
+    const body = f.body.?;
+    try std.testing.expectEqual(2, countTopLevelFrees(body, "cell_string_free", body[1].kind.let.slot));
+    try std.testing.expectEqual(1, countTopLevelFieldFrees(body, "cell_string_free", body[0].kind.let.slot, 0));
+}
+
 test "checked HIR releases scalar list owners once at simple fallthrough" {
     const source =
         \\pub fn f() {
@@ -810,6 +849,50 @@ test "checked HIR releases scalar list owners once at simple fallthrough" {
     for (f.bindings) |binding| {
         if (std.mem.startsWith(u8, binding.name, "$list")) try std.testing.expect(!binding.droppable);
     }
+}
+
+test "checked HIR temporary list borrow saves and releases only fresh scalar owners" {
+    const source =
+        \\pub fn make() -> owned [Int];
+        \\pub fn consume(owned x: [Int]);
+        \\pub fn combine(shared a: [Int], shared b: [Int]);
+        \\pub fn f(shared xs: [Int]) {
+        \\    combine(shared make(), [4])
+        \\    combine(xs, xs)
+        \\    consume(owned make())
+        \\    let copy n = make()[0]
+        \\}
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var module = try compile(a, source, "t.cell");
+    var checker = borrowck.Checker.init(a, "t.cell", source);
+    defer checker.deinit();
+    try checker.checkModule(&module);
+    try std.testing.expect(!checker.hasErrors());
+    var bag: diag.Bag = .init("t.cell", source);
+    defer bag.deinit(a);
+    const lowered = try hir.lowerChecked(a, &module, &bag, checker.dropFacts());
+    try std.testing.expect(!bag.hasErrors());
+    const f = lowered.findFn("f").?;
+    const body = f.body.?;
+    const combined = body[0].kind.expr.kind.call;
+    try std.testing.expectEqual(2, combined.after.len);
+    for (combined.args, 0..) |arg, i| {
+        const capture = arg.kind.block.stmts[0].kind.let.slot;
+        try std.testing.expect(f.bindings[capture].bc_id == null);
+        try std.testing.expect(!f.bindings[capture].droppable);
+        try std.testing.expectEqual(capture, arg.kind.block.tail.?.kind.ref);
+        const cleanup = combined.after[1 - i].kind.expr.kind.call;
+        try std.testing.expectEqualStrings("cell_slice_free", cleanup.symbol.?);
+        try std.testing.expectEqual(capture, cleanup.args[0].kind.ref);
+    }
+    try std.testing.expectEqual(0, body[1].kind.expr.kind.call.after.len);
+    try std.testing.expectEqual(0, body[2].kind.expr.kind.call.after.len);
+    const reader = body[3].kind.let.value.?.kind.call;
+    try std.testing.expectEqual(1, reader.after.len);
+    try std.testing.expectEqual(reader.args[0].kind.block.tail.?.kind.ref, reader.after[0].kind.expr.kind.call.args[0].kind.ref);
 }
 
 test "checked HIR does not release a scalar list after transferring it" {

@@ -1,10 +1,6 @@
-// An unbound owned list TEMPORARY passed to a `shared` position leaks in
-// C (2026-09-17, found while grounding IR String step (b), its F3). This
-// is the known "nothing drops a call temporary" residual, pinned here for
-// lists: `bytes_len(make())` and `bytes_at(make(), 0)` each build a heap
-// list nobody frees. 1000 calls, two lists each => 2000 before any fix.
-//
-// Status: parses, passes `cell check`; lives under examples/leaks/.
+// Each shared call borrows one fresh list until it returns. Over 1000
+// iterations the three backends must release all 2000 allocations.
+// EXPECT-OUTPUT: 501500
 
 pub fn print_int(copy value: Int);
 pub fn bytes_empty() -> owned [Byte];

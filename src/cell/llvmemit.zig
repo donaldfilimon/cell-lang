@@ -1001,7 +1001,9 @@ const Emitter = struct {
                     try self.unsupported(e.span, what);
                     return Value.void_value;
                 }
-                return self.emitCall(e, c.symbol, c.args);
+                const result = try self.emitCall(e, c.symbol, c.args);
+                for (c.after) |*release| try self.emitStmt(release);
+                return result;
             },
             .field => |f| {
                 const base = try self.emitExpr(f.base);

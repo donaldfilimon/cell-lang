@@ -285,8 +285,8 @@ pub const Generator = struct {
     /// a later statement still reads.
     later_rests: std.ArrayList([]const ast.Stmt) = .empty,
     loop_bodies: std.ArrayList([]const ast.Stmt) = .empty,
-    /// Temporary owning scrutinees of the `match`es being emitted, innermost
-    /// last (2026-09-17). An early exit releases the untaken ones it leaves:
+    /// Temporary owning scrutinees and active call arguments, innermost
+    /// last. An early exit releases the untaken ones it leaves:
     /// a `return` all of them, a `break`/`continue` those created inside the
     /// loop it leaves. `taken` is set while emitting the arm that bound the
     /// owning payload with `owned`.
@@ -616,34 +616,16 @@ pub const Generator = struct {
     /// handle by value, matching `applyOwnership`, which never makes an
     /// `arc` a pointer.
     pub fn emitDropFor(self: *Generator, indent: usize, local: Local) EmitError!void {
+        if (local.ty.shape != .record) return self.emitTempRelease(indent, local.ty, local.name);
         try self.writeIndent(indent);
-        switch (local.ty.shape) {
-            .string => try self.writer.print("cell_string_free(&{s});\n", .{local.name}),
-            .slice => try self.writer.print("cell_slice_free(&{s});\n", .{local.name}),
-            .arc => try self.writer.print("cell_arc_drop({s});\n", .{local.name}),
-            // R11 row 2: through the generated glue, by pointer like the two
-            // `_free` calls. `needsDrop` admitted this local, so glue exists.
-            .record => {
-                if (self.checker) |c| {
-                    if (c.wasWhollyMoved(local.id)) {
-                        // Revived after a whole move: pendingDropsSince already
-                        // required recordLiveAtExit, so the glue frees the
-                        // live value.
-                        try self.writer.print("cell_drop_{s}(&{s});\n", .{ local.ty.name, local.name });
-                        return;
-                    }
-                }
-                const partial = if (self.checker) |c| c.wasMoved(local.id) else false;
-                if (partial) {
-                    try self.emitPartialRecordDrop(indent, local);
-                } else {
-                    try self.writer.print("cell_drop_{s}(&{s});\n", .{ local.ty.name, local.name });
-                }
-            },
-            // An owning Result (2026-09-17), through its per-module glue.
-            .result, .optional => try self.writer.print("cell_drop_{s}(&{s});\n", .{ glueStem(local.ty), local.name }),
-            else => unreachable, // needsDrop already filtered these out.
+        if (self.checker) |c| {
+            // A revived whole record is live again. Only partially moved
+            // records need a field walk instead of their normal glue.
+            if (!c.wasWhollyMoved(local.id) and c.wasMoved(local.id)) {
+                return self.emitPartialRecordDrop(indent, local);
+            }
         }
+        try self.writer.print("cell_drop_{s}(&{s});\n", .{ local.ty.name, local.name });
     }
 
     /// A record some of whose fields were moved out (`let owned m = p.a`),
@@ -1023,7 +1005,7 @@ pub const Generator = struct {
         return false;
     }
 
-    /// Release the untaken temporary owning scrutinees created at loop depth
+    /// Release the untaken temporary owners created at loop depth
     /// `min_depth` or deeper, innermost first.
     pub fn emitTempReleases(self: *Generator, min_depth: usize, indent: usize) EmitError!void {
         var i = self.owning_temps.items.len;
@@ -1035,15 +1017,15 @@ pub const Generator = struct {
         }
     }
 
-    /// The one spelling of a temporary scrutinee's release, shared by the
-    /// arm end and the early exits: an owned String through the runtime, an
-    /// owning Result or `String?` through its per-module glue.
+    /// Call completion, arm ends and early exits use the same releases.
     pub fn emitTempRelease(self: *Generator, indent: usize, ty: CType, name: []const u8) EmitError!void {
         try self.writeIndent(indent);
-        if (ty.shape == .string) {
-            try self.writer.print("cell_string_free(&{s});\n", .{name});
-        } else {
-            try self.writer.print("cell_drop_{s}(&{s});\n", .{ glueStem(ty), name });
+        switch (ty.shape) {
+            .string => try self.writer.print("cell_string_free(&{s});\n", .{name}),
+            .slice => try self.writer.print("cell_slice_free(&{s});\n", .{name}),
+            .arc => try self.writer.print("cell_arc_drop({s});\n", .{name}),
+            .result, .optional => try self.writer.print("cell_drop_{s}(&{s});\n", .{ glueStem(ty), name }),
+            else => unreachable,
         }
     }
 

@@ -11,6 +11,88 @@ const expectAbsent = cg_tests_support.expectAbsent;
 const expectLineBefore = cg_tests_support.expectLineBefore;
 const expectOccurrences = cg_tests_support.expectOccurrences;
 
+test "temporary list borrow captures arguments in source order and releases in reverse" {
+    var e = try emitSource(
+        \\pub fn marker() -> Int;
+        \\pub fn make() -> owned [Int];
+        \\pub fn other() -> [Int];
+        \\pub fn combine(copy x: Int, shared a: [Int], shared b: [Int]) -> Int;
+        \\pub fn f() -> Int {
+        \\  return combine(marker(), shared make(), other())
+        \\}
+    );
+    defer e.deinit();
+    const body = try fnDef(e.text, "f");
+    try expectContains(body,
+        \\    int64_t _cell_t0 = cell_marker();
+        \\    cell_slice_t _cell_t1 = cell_make();
+        \\    cell_slice_t _cell_t2 = cell_other();
+        \\    int64_t _cell_t3 = cell_combine(_cell_t0, _cell_t1, _cell_t2);
+        \\    cell_slice_free(&_cell_t2);
+        \\    cell_slice_free(&_cell_t1);
+        \\    _cell_t3;
+    );
+    try expectOccurrences(body, "cell_slice_free(", 2);
+    try expectCompiles(e.text);
+}
+
+test "temporary list borrow skips places, borrowed outputs and ownership transfers" {
+    var e = try emitSource(
+        \\pub fn make() -> [Int];
+        \\pub fn alias() -> copy [Int];
+        \\pub fn take(owned xs: [Int]);
+        \\pub fn read(shared xs: [Int]);
+        \\pub fn f(shared ys: [Int]) {
+        \\  read(ys)
+        \\  read(shared alias())
+        \\  take(owned make())
+        \\}
+    );
+    defer e.deinit();
+    try expectAbsent(try fnDef(e.text, "f"), "cell_slice_free(");
+    try expectCompiles(e.text);
+}
+
+test "temporary list borrow handles mixed arc arguments, literals and discarded indexing" {
+    var e = try emitSource(
+        \\pub fn make() -> [Int];
+        \\pub fn text() -> arc String;
+        \\pub fn note(shared a: [Int], shared b: String);
+        \\pub fn f() {
+        \\  note(shared [9], shared text())
+        \\  make()[0]
+        \\}
+    );
+    defer e.deinit();
+    const body = try fnDef(e.text, "f");
+    try expectOccurrences(body, "cell_slice_free(", 2);
+    try expectOccurrences(body, "cell_arc_drop(", 1);
+    try expectCompiles(e.text);
+}
+
+test "temporary list borrow exits before a match scrutinee is initialized" {
+    var e = try emitSource(
+        \\pub fn make() -> [Int];
+        \\pub fn label(shared xs: [Int], copy n: Int) -> String;
+        \\pub fn f(copy stop: Bool) -> Int {
+        \\  return match label(make(), {
+        \\      if stop { return 9 }
+        \\      1
+        \\  }) {
+        \\      "a" => 2,
+        \\      _ => 3,
+        \\  }
+        \\}
+    );
+    defer e.deinit();
+    const body = try fnDef(e.text, "f");
+    const before_call = body[0..std.mem.indexOf(u8, body, "cell_label(").?];
+    try expectOccurrences(before_call, "cell_slice_free(", 1);
+    try expectAbsent(before_call, "cell_string_free(");
+    try expectOccurrences(body, "cell_slice_free(", 2);
+    try expectCompiles(e.text);
+}
+
 test "a revived var is released at the exits where borrowck saw it live" {
     // borrowck's `exit_liveness`, 2026-09-16. Before it, `wasMoved` was
     // permanent for the scope-end drop, so every one of these leaked the
