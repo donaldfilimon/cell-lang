@@ -735,9 +735,11 @@ types and `Byte` reject negative values and accept `-0`. The same rules apply
 to typed bindings, assignments, call arguments, returns, record fields and
 the payloads of `Some`, `Ok` and `Err`. The token limit in section 2.6 still
 applies to every width, including `UInt64`. An integer literal without a
-destination has type `Int`. A valid checker result alone does not guarantee
-that an IR backend can narrow the value in every position. For example, a
-bare literal returned from an `Int8` function still lowers as `Int`.
+destination has type `Int`. C, LLVM and MLIR support direct integer literals
+in typed bindings, call arguments, returns, assignments, struct initializers
+and field stores. For example, `return -128` in an `Int8` function produces
+an eight-bit value. A variable of type `Int` cannot be implicitly narrowed.
+This rule does not propagate the destination into arithmetic or match arms.
 
 `String` is a length-prefixed `cell_str_t`, matching `runtime/cell_rt.h`.
 Section 10.3 is the ABI table. A literal bound as `arc` is now boxed

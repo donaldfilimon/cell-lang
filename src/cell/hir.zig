@@ -785,8 +785,7 @@ const Lowerer = struct {
     /// argument can leave the call before it reaches its normal cleanup.
     call_temps: std.ArrayList(struct { release: Stmt, loop_depth: usize }) = .empty,
 
-    /// The declared return type of the function being lowered: the expected
-    /// type of a `return Ok(..)`/`return Err(..)`, which has no type of its own.
+    /// The declared destination for a return literal or constructor.
     ret_ty: Ty = types.t_unit,
     /// The declared return ownership, the other half of a `return`'s
     /// destination for `convertTo`.
@@ -1887,8 +1886,8 @@ const Lowerer = struct {
                 return .{ .span = stmt.span, .kind = .{ .let = .{ .slot = slot, .value = value } } };
             },
             .assign => |*a| {
-                var value = try self.lowerExpr(&a.value);
                 const place = try self.lowerPlace(&a.target);
+                var value = try self.lowerStoredValue(&a.value, place.ty);
                 // The destination is the target binding, or the last field
                 // selected. An `exclusive` target is a write THROUGH the
                 // borrow into the owning pointee, so it converts like `owned`.
@@ -1938,12 +1937,10 @@ const Lowerer = struct {
             .continue_stmt => |j| return .{ .span = stmt.span, .kind = .{ .cont = try self.jumpDepth(stmt.span, j.label) } },
             .return_stmt => |*maybe| {
                 if (maybe.*) |*e| {
-                    // Destination typing stays let- and call-arg-only for
-                    // literals (`return 7` from `-> Int8` is still Int). The
-                    // one form that needs the declared return type is
-                    // `Ok`/`Err`, which has no type of its own.
-                    const expected: ?Ty = if (e.kind == .wrap) self.ret_ty else null;
-                    const value = try self.lowerExprIn(e, expected);
+                    const value = if (e.kind == .wrap)
+                        try self.lowerExprIn(e, self.ret_ty)
+                    else
+                        try self.lowerStoredValue(e, self.ret_ty);
                     return .{ .span = stmt.span, .kind = .{ .ret = try self.convertTo(value, self.ret_ty, self.ret_own) } };
                 }
                 return .{ .span = stmt.span, .kind = .{ .ret = null } };
@@ -2036,12 +2033,15 @@ const Lowerer = struct {
         return self.lowerExprIn(e, null);
     }
 
-    /// Lower `e`. `expected` is the type of the slot the expression fills, and
-    /// only `let` initializers and call arguments supply one. An untyped
-    /// integer literal then takes that width when the value fits; every other
-    /// form ignores it. That is not inference: it is the same destination rule
-    /// typecheck.zig already applies, so LLVM and MLIR see i8 rather than i64
-    /// for `let copy a: Int8 = 3`.
+    /// Assignment, fields and returns use the same width rule as a typed
+    /// initializer. Only a literal can acquire a width here. Other values
+    /// keep their own type and the existing ownership conversions.
+    fn lowerStoredValue(self: *Lowerer, e: *const ast.Expr, dest: Ty) LowerError!Expr {
+        return self.lowerExprIn(e, if (e.integerLiteral() != null) dest else null);
+    }
+
+    /// Lower `e` in a known destination when available. The integer literal
+    /// path applies the sign before checking the width, as in typecheck.zig.
     fn lowerExprIn(self: *Lowerer, e: *const ast.Expr, expected: ?Ty) LowerError!Expr {
         switch (e.kind) {
             .int => |v| return self.lowerIntLiteral(e.span, v, expected),
@@ -2192,7 +2192,7 @@ const Lowerer = struct {
                         var found = false;
                         for (sl.fields) |*init_field| {
                             if (std.mem.eql(u8, init_field.name, df.name)) {
-                                fields[i] = try self.lowerExpr(&init_field.value);
+                                fields[i] = try self.lowerStoredValue(&init_field.value, df.ty);
                                 // A field is a destination with a declared
                                 // ownership. An `exclusive` field is left
                                 // alone, as at a `let`.
@@ -3139,18 +3139,87 @@ test "an integer literal that does not fit the destination width is refused" {
     try std.testing.expect(found);
 }
 
-test "a bare integer literal in return position stays Int" {
-    // Destination typing is let and call-arg only. `return 7` from `-> Int8`
-    // is still Int; LLVM/MLIR refuse the width mismatch rather than convert.
+test "direct integer slots: return literals take their declared widths" {
     var l = try lowerSource(
         \\pub fn f() -> Int8 {
         \\    return 7
         \\}
+        \\pub fn low() -> Int8 { return -128 }
+        \\pub fn high() -> UInt32 { return -(-4294967295) }
+        \\pub fn zero() -> Byte { return -0 }
+        \\pub fn plain() -> Int { return 7 }
     );
     defer l.deinit();
     try std.testing.expect(!l.diagnostics.hasErrors());
-    const ret = l.module.findFn("f").?.body.?[0].kind.ret.?;
-    try std.testing.expectEqual(.int, ret.ty.tag());
+    const cases = [_]struct { name: []const u8, tag: std.meta.Tag(Ty), value: i64 }{
+        .{ .name = "f", .tag = .int8, .value = 7 },
+        .{ .name = "low", .tag = .int8, .value = -128 },
+        .{ .name = "high", .tag = .uint32, .value = 4294967295 },
+        .{ .name = "zero", .tag = .byte, .value = 0 },
+        .{ .name = "plain", .tag = .int, .value = 7 },
+    };
+    for (cases) |case| {
+        const ret = l.module.findFn(case.name).?.body.?[0].kind.ret.?;
+        try std.testing.expectEqual(case.tag, ret.ty.tag());
+        try std.testing.expectEqual(case.value, ret.kind.int_const);
+    }
+}
+
+test "direct integer slots: local stores and reordered struct fields use the selected width" {
+    var l = try lowerSource(
+        \\pub struct Pair { copy small: Int8, copy octet: UInt8 }
+        \\pub fn slots() {
+        \\    var copy n: UInt16 = 0
+        \\    n = -(-65535)
+        \\    var owned p: Pair = Pair { octet: 255, small: -128 }
+        \\    p.small = -1
+        \\    p.octet = -0
+        \\}
+    );
+    defer l.deinit();
+    try std.testing.expect(!l.diagnostics.hasErrors());
+    const body = l.module.findFn("slots").?.body.?;
+    const local = body[1].kind.assign.value;
+    try std.testing.expectEqual(.uint16, local.ty.tag());
+    try std.testing.expectEqual(@as(i64, 65535), local.kind.int_const);
+    const fields = body[2].kind.let.value.?.kind.struct_lit.fields;
+    try std.testing.expectEqual(.int8, fields[0].ty.tag());
+    try std.testing.expectEqual(@as(i64, -128), fields[0].kind.int_const);
+    try std.testing.expectEqual(.uint8, fields[1].ty.tag());
+    try std.testing.expectEqual(@as(i64, 255), fields[1].kind.int_const);
+    try std.testing.expectEqual(.int8, body[3].kind.assign.value.ty.tag());
+    try std.testing.expectEqual(.uint8, body[4].kind.assign.value.ty.tag());
+}
+
+test "direct integer slots: reject out of range even when lowering an unchecked module" {
+    for ([_][]const u8{
+        "pub fn f() -> Int8 { return -129 }",
+        "pub fn f() { var copy n: Byte = 1 n = -1 }",
+        "pub struct S { copy n: Int16 } pub fn f() { let owned x: S = S { n: 32768 } }",
+        "pub struct S { copy n: UInt8 } pub fn f() { var owned x: S = S { n: 1 } x.n = 256 }",
+    }) |source| {
+        var l = try lowerSource(source);
+        defer l.deinit();
+        try std.testing.expect(l.diagnostics.hasErrors());
+        try std.testing.expectEqual(@as(usize, 1), l.diagnostics.list.items.len);
+        try std.testing.expectEqualStrings("cannot lower: integer literal does not fit the destination width", l.diagnostics.list.items[0].message);
+    }
+}
+
+test "direct integer slots: preserve a nonliteral value's existing type" {
+    // The type checker refuses this program. HIR must not invent a cast
+    // when inspected independently of the checker.
+    var l = try lowerSource(
+        \\pub fn f(copy value: Int) -> Int8 {
+        \\    var copy x: Int8 = 0
+        \\    x = value
+        \\    return value
+        \\}
+    );
+    defer l.deinit();
+    const body = l.module.findFn("f").?.body.?;
+    try std.testing.expectEqual(.int, body[1].kind.assign.value.ty.tag());
+    try std.testing.expectEqual(.int, body[2].kind.ret.?.ty.tag());
 }
 
 test "Ok/Err lower to result_ctor typed by the declared Result, and patterns bind the payload" {
