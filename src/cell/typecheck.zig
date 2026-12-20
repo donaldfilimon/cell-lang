@@ -479,11 +479,11 @@ pub const Checker = struct {
                     }
                 }
                 if (l.value) |*v| {
-                    const actual = try self.checkExpr(v);
+                    const actual = try self.checkExprIn(v, annotated);
                     if (annotated) |want| {
                         // A `let` of `()` is already refused above. Skip the
                         // mismatch so a unit initializer does not cascade.
-                        if (!annotated_unit and try needsTypeError(self, want, actual, v)) {
+                        if (!annotated_unit and needsTypeError(want, actual, v)) {
                             try self.errf(
                                 v.span,
                                 "cannot initialize a binding of type {s} with a value of type {s}",
@@ -506,8 +506,8 @@ pub const Checker = struct {
 
             .return_stmt => |*opt| {
                 if (opt.*) |*e| {
-                    const actual = try self.checkExpr(e);
-                    if (try needsTypeError(self, self.fn_return, actual, e)) {
+                    const actual = try self.checkExprIn(e, self.fn_return);
+                    if (needsTypeError(self.fn_return, actual, e)) {
                         try self.errf(e.span, "return type mismatch: expected {s}, found {s}", .{
                             try self.typeName(self.fn_return),
                             try self.typeName(actual),
@@ -534,8 +534,8 @@ pub const Checker = struct {
                 // R14 (immutable assignment) is borrowck's rule. Typecheck only
                 // checks that the value's type matches the target.
                 const target = try self.checkExpr(&a.target);
-                const value = try self.checkExpr(&a.value);
-                if (try needsTypeError(self, target, value, &a.value)) {
+                const value = try self.checkExprIn(&a.value, target);
+                if (needsTypeError(target, value, &a.value)) {
                     try self.errf(
                         a.value.span,
                         "cannot assign a value of type {s} to a target of type {s}",
@@ -577,13 +577,25 @@ pub const Checker = struct {
     // -- expressions --------------------------------------------------------
 
     fn checkExpr(self: *Checker, expr: *ast.Expr) CheckError!Type {
+        return self.checkExprIn(expr, null);
+    }
+
+    /// Only direct literals take a width from their destination. Check the
+    /// entire signed expression once, before visiting its unsigned token.
+    fn checkExprIn(self: *Checker, expr: *ast.Expr, expected: ?Type) CheckError!Type {
+        if (expr.integerLiteral()) |n| {
+            const want = expected orelse types.t_int;
+            const target = if (want.integerBits() != null) want else types.t_int;
+            try checkIntegerRange(self, expr.span, target, n);
+            return target;
+        }
         switch (expr.kind) {
             .ident => |name| {
                 if (self.lookup(name)) |sym| return sym.ty;
                 try self.errf(expr.span, "unknown identifier '{s}'", .{name});
                 return types.t_unknown;
             },
-            .int => return types.t_int,
+            .int => unreachable,
             .float => return types.t_float,
             .string => return types.t_string,
             .bool => return types.t_bool,
@@ -712,8 +724,9 @@ pub const Checker = struct {
                     switch (arm.pattern.kind) {
                         // Patterns already carry the signed value. Reject a lossy
                         // comparison before an IR constant can alias another arm.
-                        .int => |n| if (scrutinee.integerBits() != null) {
-                            try checkIntegerRange(self, arm.pattern.span, scrutinee, n);
+                        .int => |n| if (!scrutinee.isUnknown()) {
+                            const target = if (scrutinee.integerBits() != null) scrutinee else types.t_int;
+                            try checkIntegerRange(self, arm.pattern.span, target, n);
                         },
                         .enum_variant => |variant| try self.checkEnumPattern(arm.pattern.span, variant, scrutinee),
                         .binding => |name| try self.declare(arm.pattern.span, name, .{
@@ -831,10 +844,17 @@ pub const Checker = struct {
                 return result orelse types.t_unit;
             },
 
-            .annotated => |a| return try self.checkExpr(a.value),
+            .annotated => |a| return try self.checkExprIn(a.value, expected),
 
             .wrap => |w| {
-                const payload: Type = if (w.operand) |o| try self.checkExpr(o) else types.t_unknown;
+                const want = expected orelse types.t_unknown;
+                const inner: ?Type = switch (w.ctor) {
+                    .some => if (want == .optional) want.optional.* else null,
+                    .ok => if (want == .result) want.result.ok.* else null,
+                    .err => if (want == .result) want.result.err.* else null,
+                    .none => null,
+                };
+                const payload: Type = if (w.operand) |o| try self.checkExprIn(o, inner) else types.t_unknown;
                 switch (w.ctor) {
                     .some => {
                         // An owning String is admitted (sub-project 4).
@@ -877,7 +897,10 @@ pub const Checker = struct {
         // its diagnostics, and every shape that reimplementation missed would
         // silently become `unknown`, which is compatible with any parameter.
         const arg_types = try self.arena().alloc(Type, c.args.len);
-        for (c.args, 0..) |*a, i| arg_types[i] = try self.checkExpr(a);
+        for (c.args, 0..) |*a, i| {
+            const target = if (callee == .func and i < callee.func.params.len) callee.func.params[i] else null;
+            arg_types[i] = try self.checkExprIn(a, target);
+        }
 
         if (callee.isUnknown()) return types.t_unknown;
         const f = switch (callee) {
@@ -896,7 +919,7 @@ pub const Checker = struct {
         }
 
         for (f.params, c.args, arg_types, 0..) |want, *arg, actual, i| {
-            if (try needsTypeError(self, want, actual, arg)) {
+            if (needsTypeError(want, actual, arg)) {
                 try self.errf(arg.span, "argument {d} has type {s}, expected {s}", .{
                     i + 1,
                     try self.typeName(actual),
@@ -908,9 +931,18 @@ pub const Checker = struct {
     }
 
     fn checkBinary(self: *Checker, span: ast.Span, b: *const BinaryExpr) CheckError!Type {
-        var left = try self.checkExpr(b.left);
-        var right = try self.checkExpr(b.right);
         const op = b.op;
+        const bitwise = op == .bit_and or op == .bit_or or op == .bit_xor;
+        // A literal on the left can need the full width of its peer. Check
+        // the other operand first only when the left is a pure literal.
+        const peer = if (bitwise and b.left.integerLiteral() != null and b.right.integerLiteral() == null)
+            try self.checkExpr(b.right)
+        else
+            null;
+        const left = try self.checkExprIn(b.left, peer);
+        // A literal shift count gets one diagnostic against the left width.
+        const shift_count = (op == .shl or op == .shr) and left.integerBits() != null and b.right.integerLiteral() != null;
+        const right = peer orelse if (shift_count) types.t_int else try self.checkExprIn(b.right, if (bitwise) left else null);
 
         const yields_bool = switch (op) {
             .eq, .ne, .lt, .le, .gt, .ge, .and_op, .or_op => true,
@@ -958,14 +990,8 @@ pub const Checker = struct {
                         if (count < 0 or count >= width) try self.errf(b.right.span, "shift count must be in 0..{d}, found {d}", .{ width - 1, count });
                     }
                 } else if (!types.compatible(left, right)) {
-                    if (integerLiteralFits(left, b.right)) {
-                        right = left;
-                    } else if (integerLiteralFits(right, b.left)) {
-                        left = right;
-                    } else {
-                        try self.opMismatch(span, op, left, right);
-                        return types.t_unknown;
-                    }
+                    try self.opMismatch(span, op, left, right);
+                    return types.t_unknown;
                 }
                 return left;
             },
@@ -1182,13 +1208,13 @@ pub const Checker = struct {
         };
 
         for (sl.fields) |*fi| {
-            const actual = try self.checkExpr(&fi.value);
             var found = false;
             for (def.fields) |field| {
                 if (!std.mem.eql(u8, field.name, fi.name)) continue;
                 found = true;
                 const want = try context.resolveTypeQuiet(&field.ty);
-                if (try needsTypeError(self, want, actual, &fi.value)) {
+                const actual = try self.checkExprIn(&fi.value, want);
+                if (needsTypeError(want, actual, &fi.value)) {
                     try self.errf(fi.span, "field '{s}' has type {s}, expected {s}", .{
                         fi.name,
                         try self.typeName(actual),
@@ -1198,6 +1224,7 @@ pub const Checker = struct {
                 break;
             }
             if (!found) {
+                _ = try self.checkExpr(&fi.value);
                 try self.errf(fi.span, "struct '{s}' has no field '{s}'", .{ sl.name, fi.name });
             }
         }
@@ -1419,10 +1446,9 @@ pub const Checker = struct {
     }
 };
 
-/// A typed slot can give a literal its width, including the payload of
-/// Some, Ok or Err. A range diagnostic names the literal and destination
-/// directly. Only unrelated type mismatches need the caller's generic error.
-fn needsTypeError(self: *Checker, expected: Type, actual: Type, value: *const ast.Expr) CheckError!bool {
+/// Integer literals already have their checked destination type here.
+/// A float literal may still adopt the width of a compatible float slot.
+fn needsTypeError(expected: Type, actual: Type, value: *const ast.Expr) bool {
     if (types.compatible(expected, actual)) return false;
     var target = expected;
     var e = value;
@@ -1439,11 +1465,6 @@ fn needsTypeError(self: *Checker, expected: Type, actual: Type, value: *const as
         },
         else => break,
     };
-    if (target.integerBits() != null) {
-        const n = e.integerLiteral() orelse return true;
-        try checkIntegerRange(self, e.span, target, n);
-        return false;
-    }
     if (target != .float and target != .float32) return true;
     while (true) switch (e.kind) {
         .annotated => |a| e = a.value,
@@ -1454,14 +1475,10 @@ fn needsTypeError(self: *Checker, expected: Type, actual: Type, value: *const as
     };
 }
 
-fn checkIntegerRange(self: *Checker, span: ast.Span, target: Type, n: i64) CheckError!void {
+fn checkIntegerRange(self: *Checker, span: ast.Span, target: Type, n: ast.IntegerLiteral) CheckError!void {
     if (!target.fitsInteger(n)) {
         try self.errf(span, "integer literal {d} does not fit {s}", .{ n, try self.typeName(target) });
     }
-}
-
-fn integerLiteralFits(expected: Type, expr: *const ast.Expr) bool {
-    return expected.fitsInteger(expr.integerLiteral() orelse return false);
 }
 
 fn isIndexExpr(e: *const ast.Expr) bool {
@@ -2381,6 +2398,46 @@ test "integer literal endpoints in bindings, arguments and patterns use the sign
             } else try t.expectClean();
         }
     }
+}
+
+test "full word literals adopt only their direct destination or bitwise peer" {
+    var t = TestModule.init();
+    defer t.deinit();
+    try t.check(
+        \\pub fn take(copy value: UInt);
+        \\pub fn limits(copy mask: UInt64) -> Int64 {
+        \\    let copy low = -9223372036854775808
+        \\    let copy x: UInt = -(-9223372036854775808)
+        \\    let copy y: UInt64 = 18_446_744_073_709_551_615
+        \\    let copy a: UInt64? = Some(0xffff_ffff_ffff_ffff)
+        \\    let copy b: Result<Int, UInt> = Err(18446744073709551615)
+        \\    take(copy 0x8000_0000_0000_0000)
+        \\    take(copy (0xffff_ffff_ffff_ffff & mask))
+        \\    take(copy (mask ^ 18446744073709551615))
+        \\    match mask { 18446744073709551615 => 1, _ => 0 }
+        \\    return -0x8000_0000_0000_0000
+        \\}
+    );
+    try t.expectClean();
+}
+
+test "a wide token never silently becomes a negative Int or changes an operator width" {
+    const over = "integer literal 9223372036854775808 does not fit Int";
+    for ([_][]const u8{
+        "pub fn f() { let copy a = 9223372036854775808 }",
+        "pub fn f() -> Int64 { return -(-9223372036854775808) }",
+        "pub fn f() { let copy a: Int? = Some(9223372036854775808) }",
+        "pub fn f() { let copy a: Result<Int, Int> = Ok(9223372036854775808) }",
+        "pub fn f() { let copy a: Result<Int, Int> = Err(9223372036854775808) }",
+        "pub fn f() { 9223372036854775808 & 1 }",
+        "pub fn f() { 0 + 9223372036854775808 }",
+        "pub fn f() { ~9223372036854775808 }",
+        "pub fn f() { 9223372036854775808 << 1 }",
+        "pub fn f(copy n: Int) { match n { 9223372036854775808 if false => 1, _ => 0 } }",
+    }) |source| try expectOnlyMessage(source, over);
+    try expectOnlyMessage("pub fn f() -> Int { return -9223372036854775809 }", "integer literal -9223372036854775809 does not fit Int");
+    try expectOnlyMessage("pub fn f() -> UInt64 { return -18446744073709551615 }", "integer literal -18446744073709551615 does not fit UInt");
+    try expectOnlyMessage("pub fn f(copy n: UInt) { n >> 18446744073709551615 }", "shift count must be in 0..63, found 18446744073709551615");
 }
 
 test "integer patterns check guarded arms at the pattern span and accept signed zero" {

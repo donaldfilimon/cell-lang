@@ -650,7 +650,10 @@ pub fn emitPatternTest(self: *Generator, p: ast.Pattern, temp: []const u8, scrut
     const out = self.writer;
     switch (p.kind) {
         .wildcard, .binding => try out.writeAll("true"),
-        .int => |v| try out.print("{s} == {d}", .{ temp, v }),
+        .int => |v| {
+            try out.print("{s} == ", .{temp});
+            try cg_helpers.writeInteger(out, v);
+        },
         .float => |v| {
             try out.print("{s} == ", .{temp});
             try self.emitFloat(v);

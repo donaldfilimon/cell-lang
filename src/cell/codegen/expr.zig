@@ -200,7 +200,8 @@ pub fn emitBinary(self: *Generator, b: anytype, indent: usize) EmitError!void {
             self.temp_counter += 1;
             try out.print("({{ {s} _bits_left_{d} = ", .{ ty.text, id });
             try self.emitExpr(b.left, indent);
-            try out.print("; {s} _bits_right_{d} = ", .{ rhs.text, id });
+            const right_ty = if (bitwise) ty else rhs;
+            try out.print("; {s} _bits_right_{d} = ", .{ right_ty.text, id });
             try self.emitExpr(b.right, indent);
             try out.print("; ({s})(", .{ty.text});
             if (b.op == .shl or b.op == .shr) {
@@ -276,7 +277,7 @@ pub fn emitExpr(self: *Generator, e: *const ast.Expr, indent: usize) EmitError!v
     const out = self.writer;
     switch (e.kind) {
         .ident => |n| try out.writeAll(n),
-        .int => |v| try out.print("{d}", .{v}),
+        .int => |v| try cg_helpers.writeInteger(out, v),
         .float => |v| try self.emitFloat(v),
         .string => |s| try self.emitStringLiteral(s),
         .bool => |b| try out.writeAll(if (b) "true" else "false"),
@@ -445,7 +446,9 @@ pub fn emitUnary(self: *Generator, op: ast.UnaryOp, operand: *const ast.Expr, in
             try out.writeAll(")))");
         },
         .neg => {
-            // Two Cell negations must not become a C pre-decrement token.
+            // Fold the full signed value before spelling the constant.
+            if (operand.integerLiteral()) |v| return cg_helpers.writeInteger(out, -v);
+            // Keep two dynamic negations separate from a C pre-decrement.
             const inner = unwrapAnnotated(operand);
             const nested = inner.kind == .unary and inner.kind.unary.op == .neg;
             try out.writeAll(if (nested) "-(" else "-");

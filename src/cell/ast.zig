@@ -71,13 +71,17 @@ pub const FieldInit = struct {
 /// The four value constructors for `T?` and `Result<T, E>` (SPEC 3.2, 3.4).
 pub const Ctor = enum { some, none, ok, err };
 
+/// One sign bit plus every u64 token magnitude. This is a compiler value,
+/// independent of the width and signedness of the emitted integer.
+pub const IntegerLiteral = i65;
+
 pub const Expr = struct {
     kind: Kind,
     span: Span,
 
     /// Recover just a signed literal through ownership prefixes and unary
     /// minus. Do not evaluate arithmetic expressions or names as literals.
-    pub fn integerLiteral(self: *const Expr) ?i64 {
+    pub fn integerLiteral(self: *const Expr) ?IntegerLiteral {
         var e = self;
         var negative = false;
         while (true) switch (e.kind) {
@@ -94,7 +98,7 @@ pub const Expr = struct {
 
     pub const Kind = union(enum) {
         ident: []const u8,
-        int: i64,
+        int: IntegerLiteral,
         float: f64,
         string: []const u8,
         bool: bool,
@@ -134,7 +138,7 @@ pub const Pattern = struct {
         binding: []const u8,
         /// `Red` or `Color.Red`
         enum_variant: struct { enum_name: ?[]const u8, variant: []const u8 },
-        int: i64,
+        int: IntegerLiteral,
         float: f64,
         string: []const u8,
         bool: bool,

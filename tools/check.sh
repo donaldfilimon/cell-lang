@@ -1631,6 +1631,37 @@ run_mlir ir_list_order 246 examples/ir_list_order_host.c
 run_c_host narrow_abi 42 examples/narrow_abi_host.c
 run_llvm narrow_abi 42 examples/narrow_abi_host.c
 run_mlir narrow_abi 42 examples/narrow_abi_host.c
+run_c_host wide_literals 42 examples/wide_literals_host.c
+run_llvm wide_literals 42 examples/wide_literals_host.c
+run_mlir wide_literals 42 examples/wide_literals_host.c
+
+# A compiler driver can supply the host layout and hide a missing i64
+# alignment. Optimize the emitted module directly before native codegen.
+check_optimized_literals() {
+    label=$1
+    input=$2
+    shift 2
+    dest="$TMP/optimized_$label"
+    if [ ! -x "$LLVM_BIN/opt" ] || [ ! -x "$LLVM_BIN/llc" ]; then
+        skip "optimized $label wide_literals (opt or llc missing in $LLVM_BIN)"
+        return
+    fi
+    if ! "$LLVM_BIN/opt" -O2 "$input" -o "$dest.bc" ||
+       ! "$LLVM_BIN/llc" -O2 -filetype=obj "$dest.bc" -o "$dest.o" ||
+       ! cc -I runtime "$dest.o" "$@" examples/wide_literals_host.c "$TMP/rt.o" -o "$dest"; then
+        fail "optimized $label wide_literals build"
+        return
+    fi
+    if got=$("$dest") && [ "$got" = 42 ]; then
+        pass "optimized $label wide_literals -> $got"
+    else
+        fail "optimized $label wide_literals returned '$got', want 42 with exit 0"
+    fi
+}
+check_optimized_literals LLVM "$TMP/wide_literals.ll"
+if [ -x "$LLVM_BIN/mlir-opt" ] && [ -x "$LLVM_BIN/mlir-translate" ]; then
+    check_optimized_literals MLIR "$TMP/wide_literals_m.ll" "$TMP/drv.c"
+fi
 
 # String drop slice: answers across all backends before the leak assertions.
 run_c ir_string_exits 8000

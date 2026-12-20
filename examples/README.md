@@ -205,6 +205,7 @@ are not.
 | `hello.cell` | the flagship: struct, enum, a function, a call |
 | `primitives.cell` | all sixteen primitives and their exact C mapping |
 | `widths.cell` | Int8/Int16/UInt8/UInt16/UInt32 arithmetic; prints 16 through C, LLVM and MLIR |
+| `wide_literals.cell` | Signed minimum and unsigned maximum in expressions, patterns and scalar payloads. The C caller in `wide_literals_host.c` compares all 64 bits on each backend. Expected output is 42. |
 | `expressions.cell` | operator precedence and left associativity |
 | `bindings.cell` | `let`, `var`, `let mut`, the optional type annotation |
 | `control_flow.cell` | `if` / `else` / `else if`, and block expressions |

@@ -16,6 +16,11 @@ const std = @import("std");
 const hir = @import("hir.zig");
 const types = @import("types.zig");
 
+/// The measured little-endian ABI uses 64-bit pointers and aligns i64 to
+/// eight bytes. A standalone LLVM optimizer otherwise assumes four bytes
+/// for i64 and can read an optional or result payload from the wrong offset.
+pub const llvm_data_layout = "e-p:64:64-i64:64";
+
 pub const Layout = struct {
     size: u32,
     alignment: u32,

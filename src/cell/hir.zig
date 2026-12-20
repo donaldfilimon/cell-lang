@@ -504,7 +504,7 @@ pub const Pattern = struct {
         binding: u32,
         /// Resolved to the enum's declaration order value.
         enum_variant: struct { enum_name: []const u8, variant: []const u8, value: i64 },
-        int: i64,
+        int: ast.IntegerLiteral,
         float: f64,
         string: []const u8,
         bool: bool,
@@ -539,7 +539,7 @@ pub const Expr = struct {
     own: ?Ownership = null,
 
     pub const Kind = union(enum) {
-        int_const: i64,
+        int_const: ast.IntegerLiteral,
         float_const: f64,
         bool_const: bool,
         string_const: []const u8,
@@ -1937,10 +1937,7 @@ const Lowerer = struct {
             .continue_stmt => |j| return .{ .span = stmt.span, .kind = .{ .cont = try self.jumpDepth(stmt.span, j.label) } },
             .return_stmt => |*maybe| {
                 if (maybe.*) |*e| {
-                    const value = if (e.kind == .wrap)
-                        try self.lowerExprIn(e, self.ret_ty)
-                    else
-                        try self.lowerStoredValue(e, self.ret_ty);
+                    const value = try self.lowerStoredValue(e, self.ret_ty);
                     return .{ .span = stmt.span, .kind = .{ .ret = try self.convertTo(value, self.ret_ty, self.ret_own) } };
                 }
                 return .{ .span = stmt.span, .kind = .{ .ret = null } };
@@ -2034,10 +2031,12 @@ const Lowerer = struct {
     }
 
     /// Assignment, fields and returns use the same width rule as a typed
-    /// initializer. Only a literal can acquire a width here. Other values
-    /// keep their own type and the existing ownership conversions.
+    /// initializer. Constructors need the slot to identify the payload type.
+    /// Keep the type and ownership conversions of other values unchanged.
     fn lowerStoredValue(self: *Lowerer, e: *const ast.Expr, dest: Ty) LowerError!Expr {
-        return self.lowerExprIn(e, if (e.integerLiteral() != null) dest else null);
+        var value = e;
+        while (value.kind == .annotated) value = value.kind.annotated.value;
+        return self.lowerExprIn(e, if (value.kind == .wrap or value.integerLiteral() != null) dest else null);
     }
 
     /// Lower `e` in a known destination when available. The integer literal
@@ -2083,9 +2082,12 @@ const Lowerer = struct {
                 // in source order, and never apply shift-result context to counts.
                 const left_literal = b.left.integerLiteral() != null;
                 const right_literal = b.right.integerLiteral() != null;
-                const left = try self.box(try self.lowerExpr(b.left));
-                const right = try self.box(try self.lowerExprIn(b.right, if (bitwise and right_literal) left.ty else null));
-                if (bitwise and left_literal and !right_literal) left.* = try self.lowerExprIn(b.left, right.ty);
+                const peer = if (bitwise and left_literal and !right_literal)
+                    try self.box(try self.lowerExpr(b.right))
+                else
+                    null;
+                const left = try self.box(try self.lowerExprIn(b.left, if (peer) |r| r.ty else null));
+                const right = peer orelse try self.box(try self.lowerExprIn(b.right, if (bitwise and right_literal) left.ty else null));
                 switch (b.op) {
                     .bit_and, .bit_or, .bit_xor, .shl, .shr => {
                         if (integerBitWidth(left.ty) == null or integerBitWidth(right.ty) == null) {
@@ -2122,11 +2124,9 @@ const Lowerer = struct {
             },
 
             .unary => |u| {
-                if (u.op == .neg) {
-                    if (try self.lowerNegatedIntLiteral(e.span, u.operand, expected)) |folded| {
-                        return folded;
-                    }
-                }
+                // Fold every leading sign together. The magnitude of Int.min
+                // cannot stand alone as a positive default Int.
+                if (e.integerLiteral()) |v| return self.lowerIntLiteral(e.span, v, expected);
                 const operand = try self.box(try self.lowerExpr(u.operand));
                 if (u.op == .bit_not and integerBitWidth(operand.ty) == null) {
                     try self.cannotLower(e.span, "integer operand required for bitwise complement");
@@ -3020,42 +3020,21 @@ const Lowerer = struct {
         );
     }
 
-    fn lowerIntLiteral(self: *Lowerer, span: Span, v: i64, expected: ?Ty) LowerError!Expr {
+    fn lowerIntLiteral(self: *Lowerer, span: Span, v: ast.IntegerLiteral, expected: ?Ty) LowerError!Expr {
         const ty = intLiteralTy(v, expected) orelse {
             try self.cannotLower(span, "integer literal does not fit the destination width");
             return self.lit(span, types.t_unknown, .{ .int_const = v });
         };
         return self.lit(span, ty, .{ .int_const = v });
     }
-
-    /// Fold `-N` into an `int_const` of the destination width when `expected`
-    /// is an integer slot. The operand `128` does not fit Int8, but `-128`
-    /// does, so the sign has to be applied before the range check; passing
-    /// the destination through to the operand would refuse a value that fits.
-    /// Without a destination the unary form is left alone.
-    fn lowerNegatedIntLiteral(
-        self: *Lowerer,
-        span: Span,
-        operand: *const ast.Expr,
-        expected: ?Ty,
-    ) LowerError!?Expr {
-        const dest = expected orelse return null;
-        if (dest.integerBits() == null) return null;
-        const v = operand.integerLiteral() orelse return null;
-        if (v == std.math.minInt(i64)) {
-            try self.cannotLower(span, "integer literal does not fit the destination width");
-            return self.lit(span, types.t_unknown, .{ .int_const = 0 });
-        }
-        return try self.lowerIntLiteral(span, -v, expected);
-    }
 };
 
 /// The type an untyped integer literal takes in `expected`, or null when
 /// `expected` is an integer width the value does not fit. Null is a refusal,
 /// not a cue to truncate.
-fn intLiteralTy(v: i64, expected: ?Ty) ?Ty {
-    const dest = expected orelse return types.t_int;
-    if (dest.integerBits() == null) return types.t_int;
+fn intLiteralTy(v: ast.IntegerLiteral, expected: ?Ty) ?Ty {
+    const want = expected orelse types.t_int;
+    const dest = if (want.integerBits() != null) want else types.t_int;
     if (dest.fitsInteger(v)) return dest;
     return null;
 }
@@ -3203,6 +3182,27 @@ test "direct integer slots: reject out of range even when lowering an unchecked 
         try std.testing.expect(l.diagnostics.hasErrors());
         try std.testing.expectEqual(@as(usize, 1), l.diagnostics.list.items.len);
         try std.testing.expectEqualStrings("cannot lower: integer literal does not fit the destination width", l.diagnostics.list.items[0].message);
+    }
+}
+
+test "full word literals preserve the signed minimum and both unsigned masks" {
+    var l = try lowerSource(
+        \\pub fn low() -> Int { return -9223372036854775808 }
+        \\pub fn high() -> UInt { return -(-18446744073709551615) }
+        \\pub fn left(copy mask: UInt) -> UInt { return 0xffff_ffff_ffff_ffff & mask }
+        \\pub fn right(copy mask: UInt) -> UInt { return mask & 0xffff_ffff_ffff_ffff }
+    );
+    defer l.deinit();
+    try std.testing.expect(!l.diagnostics.hasErrors());
+    const max = @as(ast.IntegerLiteral, std.math.maxInt(u64));
+    const min = @as(ast.IntegerLiteral, std.math.minInt(i64));
+    try std.testing.expectEqual(min, l.module.findFn("low").?.body.?[0].kind.ret.?.kind.int_const);
+    try std.testing.expectEqual(max, l.module.findFn("high").?.body.?[0].kind.ret.?.kind.int_const);
+    const left = l.module.findFn("left").?.body.?[0].kind.ret.?.kind.binary.left;
+    const right = l.module.findFn("right").?.body.?[0].kind.ret.?.kind.binary.right;
+    for ([_]*const Expr{ left, right }) |e| {
+        try std.testing.expectEqual(.uint, e.ty.tag());
+        try std.testing.expectEqual(max, e.kind.int_const);
     }
 }
 

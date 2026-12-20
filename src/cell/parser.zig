@@ -1020,8 +1020,8 @@ pub const Parser = struct {
 
     /// Base 0 so `0x`/`0b`/`0o` prefixes select the radix. Underscores in a
     /// well-formed lexeme are ignored by `parseInt`.
-    fn intFromPrev(self: *Parser) ParseError!i64 {
-        return std.fmt.parseInt(i64, self.prev().lexeme, 0) catch {
+    fn intFromPrev(self: *Parser) ParseError!ast.IntegerLiteral {
+        return std.fmt.parseInt(u64, self.prev().lexeme, 0) catch {
             return self.failSpan(tokenSpan(self.prev()), "invalid integer literal");
         };
     }
@@ -1718,6 +1718,14 @@ test "hexadecimal floats are refused as literals" {
         "hexadecimal floats are not implemented",
         try parseErrorFor("pub fn main() { let copy a = 0x1p1 }"),
     );
+}
+
+test "integer tokens stop at the full unsigned word before applying a sign" {
+    for ([_][]const u8{
+        "pub fn a() { 18446744073709551616 }",
+        "pub fn a() { -0x1_0000_0000_0000_0000 }",
+        "pub fn a(copy n: UInt) { match n { 18446744073709551616 => 1, _ => 0 } }",
+    }) |source| try std.testing.expectEqualStrings("invalid integer literal", try parseErrorFor(source));
 }
 
 test "adjacent and trailing underscores are refused as literals" {

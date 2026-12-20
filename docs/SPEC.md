@@ -586,12 +586,16 @@ and they cannot sit next to a prefix. A malformed separator or a prefix with
 no digits is an invalid integer literal, not a number plus an identifier.
 `1_000` is 1000; `0xFF_FF` is 65535; `1_` and `1__000` are errors.
 
-Integer literals are parsed into `i64` by `std.fmt.parseInt` with base 0, so
-the prefix selects the radix. A literal that does not fit is
-`error: invalid integer literal`. There is no arbitrary-precision literal
-type and no literal suffix.
+The prefix selects the radix. A single token can have a magnitude from
+zero through `18446744073709551615`. A larger token produces
+`error: invalid integer literal`. The checker applies all leading signs
+before checking the destination. This lets `-9223372036854775808` fit in
+`Int` and `0xffff_ffff_ffff_ffff` fit in `UInt`. A bare positive
+`9223372036854775808` exceeds the default `Int` range. The extra bit for
+the sign exists only inside the compiler. Runtime widths are unchanged.
 
-See [`examples/silent_literals.cell`](../examples/silent_literals.cell).
+See [radix examples](../examples/silent_literals.cell) and the
+[64-bit boundaries](../examples/wide_literals.cell).
 
 ### 2.7 Float literals
 

@@ -619,7 +619,14 @@ pub fn integerInfo(ty: CType) ?struct { bits: u7, signed: bool } {
     return null;
 }
 
-/// Only literal syntax receives peer integer width; typed operands retain theirs.
+/// C parses the minus separately. Use the standard macros for signed
+/// minimum and for constants that need the entire unsigned width.
+pub fn writeInteger(out: *std.Io.Writer, value: ast.IntegerLiteral) std.Io.Writer.Error!void {
+    if (value == std.math.minInt(i64)) return out.writeAll("INT64_MIN");
+    if (value > std.math.maxInt(i64)) return out.print("UINT64_C({d})", .{value});
+    try out.print("{d}", .{value});
+}
+
 pub fn positiveIntegerLiteral(e: *const ast.Expr) bool {
     const inner = unwrapAnnotated(e);
     return inner.kind == .int and inner.kind.int > 0;

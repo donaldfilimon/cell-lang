@@ -212,7 +212,7 @@ const Emitter = struct {
         try self.out.print("// module: {s}\n", .{self.module.path});
         try self.out.print("// lower with: mlir-opt", .{});
         for (lowering_passes) |p| try self.out.print(" {s}", .{p});
-        try self.out.print("\nmodule {{\n", .{});
+        try self.out.print("\nmodule attributes {{llvm.data_layout = \"{s}\"}} {{\n", .{abi.llvm_data_layout});
 
         // Validate every DECLARED struct, not only the ones a signature
         // happens to mention.
