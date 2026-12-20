@@ -991,6 +991,12 @@ function collapse(t,   inner, n, parts) {
 # spelling. Scalars keep their name; aggregates reduce to size plus float-ness.
 function canon(t,   c, s) {
     c = collapse(t)
+    # LLVM puts an extension before the return type and after a parameter.
+    if (c ~ /^(signext|zeroext) i(1|8|16)$/) { sub(/ /, ":", c); return c }
+    if (c ~ /^i(1|8|16) (signext|zeroext)$/) {
+        s = index(c, " ")
+        return substr(c, s + 1) ":" substr(c, 1, s - 1)
+    }
     if (c ~ /^(ptr|i1|i8|i16|i32|i64|float|double|void)$/) return c
     if (substr(c, 1, 1) == "{" || substr(c, 1, 1) == "[") {
         s = tsize(c)
@@ -1021,8 +1027,7 @@ function resolve(t,   pass, i, c, out, tok, changed) {
 }
 
 # Drop the words that are HINTS rather than calling convention, and the value
-# names. What survives is the type. zeroext/signext are dropped here too and
-# they are NOT hints; stage 10's header records that as a named blind spot.
+# names. Preserve zeroext and signext for narrow scalars in canon().
 # dead_on_return, like dead_on_unwind, describes the lifetime of memory
 # reachable through a pointer; it changes neither the parameter type nor its
 # register/stack classification. clang 23 emits it for indirect aggregates.
@@ -1038,7 +1043,7 @@ function bareType(s,   i, n, out, w, parts) {
     for (i = 1; i <= n; i++) {
         w = parts[i]
         if (w == "") continue
-        if (w ~ /^(dead_on_unwind|dead_on_return|writable|noalias|noundef|nonnull|nocapture|readonly|readnone|writeonly|inreg|returned|immarg|willreturn|nofree|nosync|nounwind|zeroext|signext|inalloca|swiftself|swifterror|disjoint|dso_local|local_unnamed_addr|internal|private|external|weak|weak_odr|linkonce|linkonce_odr|hidden|protected|available_externally|fastcc|ccc|coldcc|tailcc|swiftcc)$/) continue
+        if (w ~ /^(dead_on_unwind|dead_on_return|writable|noalias|noundef|nonnull|nocapture|readonly|readnone|writeonly|inreg|returned|immarg|willreturn|nofree|nosync|nounwind|inalloca|swiftself|swifterror|disjoint|dso_local|local_unnamed_addr|internal|private|external|weak|weak_odr|linkonce|linkonce_odr|hidden|protected|available_externally|fastcc|ccc|coldcc|tailcc|swiftcc)$/) continue
         out = out (out == "" ? "" : " ") w
     }
     return out
@@ -1620,6 +1625,12 @@ run_mlir ir_list_literal 15157
 run_c_host ir_list_order 246 examples/ir_list_order_host.c
 run_llvm ir_list_order 246 examples/ir_list_order_host.c
 run_mlir ir_list_order 246 examples/ir_list_order_host.c
+
+# This C host compares signed returns directly. A round trip through narrow
+# storage can mask a missing extension on Apple arm64.
+run_c_host narrow_abi 42 examples/narrow_abi_host.c
+run_llvm narrow_abi 42 examples/narrow_abi_host.c
+run_mlir narrow_abi 42 examples/narrow_abi_host.c
 
 # String drop slice: answers across all backends before the leak assertions.
 run_c ir_string_exits 8000
@@ -2375,17 +2386,12 @@ fi
 #     `[2 x i64]` vs `{ptr,i64}` vs `{i8,i64}` agree, correctly, while
 #     `ptr` vs `{ptr,i64,i64}` still disagrees, correctly.
 #
+# Scalars carry their signext or zeroext attribute on parameters and returns.
+# The narrow_abi C host also checks both directions at execution time.
+#
 # WHAT IS DELIBERATELY NOT COMPARED, because a stage that looked stronger than
 # it is would be worse than the hole it replaces:
 #
-#   * `zeroext` / `signext`. These ARE calling convention, not hints, and they
-#     DO differ here: measured on this commit, clang marks nine parameters
-#     that the other backends do not, and the LLVM backend is inconsistent
-#     with ITSELF about it, emitting `zeroext` on a `declare`d `i1` but not on
-#     a `define`d one, and not at all for `i8`. That is a real finding and it
-#     is recorded here rather than gated, because gating it would put nine
-#     pins in a file that already has four and would drown the ABI-shape
-#     signal this stage exists for. It is a named blind spot, not an oversight.
 #   * the field structure of DIRECT aggregates, for the clang-coercion reason
 #     above. Two 16-byte aggregates with different fields compare equal.
 #   * the difference between "a pointer" and "a caller-allocated COPY behind a

@@ -266,13 +266,7 @@ const Emitter = struct {
                     break;
                 };
                 try self.out.writeAll(t);
-                // Same caller-extension rule as the LLVM backend; the
-                // attribute survives convert-func-to-llvm into the `declare`.
-                switch (abi.paramExt(p.ty)) {
-                    .none => {},
-                    .zero => try self.out.writeAll(" {llvm.zeroext}"),
-                    .sign => try self.out.writeAll(" {llvm.signext}"),
-                }
+                try self.emitParameterExtension(p.ty);
             }
             if (!ok) {
                 try self.unsupported(f.span, "declared parameter type");
@@ -281,7 +275,7 @@ const Emitter = struct {
             }
             try self.out.writeAll(")");
             if (!sret_decl) {
-                if (ret) |r| try self.out.print(" -> {s}", .{r});
+                if (ret) |r| try self.emitSignatureResult(r, f.ret);
             }
             try self.out.writeAll("\n");
         }
@@ -319,6 +313,26 @@ const Emitter = struct {
 
         try self.out.writeAll(body_buf.items);
         try self.out.writeAll("}\n");
+    }
+
+    fn extension(ty: hir.Ty) ?[]const u8 {
+        return switch (abi.scalarExt(ty)) {
+            .none => null,
+            .zero => "{llvm.zeroext}",
+            .sign => "{llvm.signext}",
+        };
+    }
+
+    fn emitParameterExtension(self: *Emitter, ty: hir.Ty) EmitError!void {
+        if (extension(ty)) |attr| try self.out.print(" {s}", .{attr});
+    }
+
+    fn emitSignatureResult(self: *Emitter, spelling: []const u8, ty: hir.Ty) EmitError!void {
+        if (extension(ty)) |attr| {
+            try self.out.print(" -> ({s} {s})", .{ spelling, attr });
+        } else {
+            try self.out.print(" -> {s}", .{spelling});
+        }
     }
 
     fn emitFn(self: *Emitter, f: *const hir.Fn) EmitError!void {
@@ -379,10 +393,11 @@ const Emitter = struct {
                 return;
             };
             try self.out.print("%arg{d}: {s}", .{ i, t });
+            try self.emitParameterExtension(p.ty);
         }
         try self.out.writeAll(")");
         if (!uses_sret) {
-            if (ret) |r| try self.out.print(" -> {s}", .{r});
+            if (ret) |r| try self.emitSignatureResult(r, f.ret);
         }
         if (f.linkage == .internal) try self.out.writeAll(" attributes {llvm.linkage = #llvm.linkage<internal>}");
         try self.out.writeAll(" {\n");
@@ -1149,13 +1164,16 @@ const Emitter = struct {
         } else {
             const signed = try self.nextSsa();
             try self.line("{s} = arith.constant {d} : i1", .{ signed, @intFromBool(!left_e.ty.isUnsigned()) });
-            try self.line("{s} = func.call @cell_bits_shr({s}, {s}, {s}, {s}) : (i64, i64, i32, i1) -> i64", .{ shifted, bits, count, width_value, signed });
+            try self.line("{s} = func.call @cell_bits_shr({s}, {s}, {s}, {s})" ++ runtime_flag_signature, .{ shifted, bits, count, width_value, signed });
         }
         if (width == 64) return .{ .text = shifted, .ty = left.ty };
         const narrowed = try self.nextSsa();
         try self.line("{s} = arith.trunci {s} : i64 to {s}", .{ narrowed, shifted, left.ty });
         return .{ .text = narrowed, .ty = left.ty };
     }
+
+    // The shift, division and remainder helpers all take a trailing C bool.
+    const runtime_flag_signature = " {{arg_attrs = [{{}}, {{}}, {{}}, {{llvm.zeroext}}]}} : (i64, i64, i32, i1) -> i64";
 
     /// `arith.divsi`/`remsi` by zero and MIN / -1 are undefined, so the
     /// runtime divides and panics instead.
@@ -1170,7 +1188,7 @@ const Emitter = struct {
         const signed_value = try self.nextSsa();
         try self.line("{s} = arith.constant {d} : i1", .{ signed_value, @intFromBool(signed) });
         const wide = try self.nextSsa();
-        try self.line("{s} = func.call @{s}({s}, {s}, {s}, {s}) : (i64, i64, i32, i1) -> i64", .{
+        try self.line("{s} = func.call @{s}({s}, {s}, {s}, {s})" ++ runtime_flag_signature, .{
             wide, if (op == .div) "cell_int_div" else "cell_int_rem", dividend, divisor, width_value, signed_value,
         });
         if (width == 64) return .{ .text = wide, .ty = left.ty };
@@ -1403,6 +1421,32 @@ const Emitter = struct {
         return Value.none;
     }
 
+    /// Conversion to llvm.call does not copy attributes from the callee.
+    /// A present arg_attrs list has one dictionary per ABI argument, even
+    /// for a hidden sret pointer or an argument with no extension.
+    fn emitCallExtensions(self: *Emitter, result_ty: hir.Ty, args: []const hir.Expr, via_sret: bool) EmitError!void {
+        const result = extension(result_ty);
+        const have_args = for (args) |arg| {
+            if (extension(arg.ty) != null) break true;
+        } else false;
+        if (!have_args and result == null) return;
+        try self.out.writeAll(" {");
+        if (have_args) {
+            try self.out.writeAll("arg_attrs = [");
+            if (via_sret) try self.out.writeAll("{}, ");
+            for (args, 0..) |arg, i| {
+                if (i != 0) try self.out.writeAll(", ");
+                try self.out.writeAll(extension(arg.ty) orelse "{}");
+            }
+            try self.out.writeAll("]");
+        }
+        if (result) |attr| {
+            if (have_args) try self.out.writeAll(", ");
+            try self.out.print("res_attrs = [{s}]", .{attr});
+        }
+        try self.out.writeAll("}");
+    }
+
     fn emitCall(
         self: *Emitter,
         e: *const hir.Expr,
@@ -1501,7 +1545,9 @@ const Emitter = struct {
             if (i != 0) try self.out.writeAll(", ");
             try self.out.writeAll(v.text);
         }
-        try self.out.writeAll(") : (");
+        try self.out.writeAll(")");
+        try self.emitCallExtensions(e.ty, args, via_sret);
+        try self.out.writeAll(" : (");
         if (via_sret) {
             try self.out.writeAll("!llvm.ptr");
             if (vals.len != 0) try self.out.writeAll(", ");
@@ -2449,7 +2495,25 @@ test "a UInt32 parameter lowers to i32" {
     );
     defer e.deinit();
     try expectContains(e.text, "func.func private @cell_take(i32) -> i32");
-    try expectContains(e.text, "func.func private @cell_take8(i8 {llvm.signext}) -> i8");
+    try expectContains(e.text, "func.func private @cell_take8(i8 {llvm.signext}) -> (i8 {llvm.signext})");
+}
+
+test "narrow C ABI: definitions, call dictionaries and the hidden return slot" {
+    var e = try emitSource(
+        \\pub fn host(copy x: Int8, copy y: Int, copy b: Bool) -> UInt16;
+        \\pub fn relay(copy x: Int8) -> UInt16 { return host(copy x, copy 3, copy true) }
+        \\pub fn tiny() -> UInt8?;
+        \\pub fn pass() -> UInt8? { return tiny() }
+        \\pub fn message(copy x: Byte) -> String;
+        \\pub fn forward() -> String { return message(copy 3) }
+    );
+    defer e.deinit();
+    try std.testing.expect(!e.bag.hasErrors());
+    try expectContains(e.text, "func.func @cell_relay(%arg0: i8 {llvm.signext}) -> (i16 {llvm.zeroext})");
+    try expectContains(e.text, "{arg_attrs = [{llvm.signext}, {}, {llvm.zeroext}], res_attrs = [{llvm.zeroext}]}");
+    try expectContains(e.text, "func.func @cell_pass() -> i16");
+    try expectContains(e.text, "call @cell_tiny() : () -> i16");
+    try expectContains(e.text, "{arg_attrs = [{}, {llvm.zeroext}]} : (!llvm.ptr, i8) -> ()");
 }
 
 test "narrow integer parameters of a declaration carry the C caller extension" {
@@ -2956,7 +3020,7 @@ test "a scalar Result lowers to its per-pair struct in the llvm dialect" {
     try expectContains(e.text, "arith.cmpi ne,");
     try std.testing.expect(std.mem.indexOf(u8, e.text, "arith.trunci") == null);
     // Result<Int8, ParseError> is 8 bytes: one word, as in C.
-    try expectContains(e.text, "@cell_score(%arg0: !llvm.array<1 x i64>, %arg1: i8)");
+    try expectContains(e.text, "@cell_score(%arg0: !llvm.array<1 x i64>, %arg1: i8 {llvm.signext}) -> (i8 {llvm.signext})");
     try expectContains(e.text, "!llvm.struct<(i8, !llvm.struct<(f64)>)>");
     // A Result slot is an llvm.alloca: memref cannot hold an !llvm.struct.
     try std.testing.expect(std.mem.indexOf(u8, e.text, "memref<!llvm.struct<(i8, ") == null);

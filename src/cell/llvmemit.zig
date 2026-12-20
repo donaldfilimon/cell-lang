@@ -280,6 +280,22 @@ const Emitter = struct {
         }
     }
 
+    fn resultExt(ty: hir.Ty) []const u8 {
+        return switch (abi.scalarExt(ty)) {
+            .none => "",
+            .zero => "zeroext ",
+            .sign => "signext ",
+        };
+    }
+
+    fn argumentExt(ty: hir.Ty) []const u8 {
+        return switch (abi.scalarExt(ty)) {
+            .none => "",
+            .zero => " zeroext",
+            .sign => " signext",
+        };
+    }
+
     fn emitEntryPoint(self: *Emitter, f: *const hir.Fn) EmitError!void {
         const ret = abi.renderReturn(self.arena, self.module, f.ret) orelse {
             try self.unsupported(f.span, "entry point return type");
@@ -294,7 +310,7 @@ const Emitter = struct {
             try self.out.print("  %main.result = alloca {s}\n  call void @{s}(ptr sret({s}) %main.result)\n  ret i32 0\n", .{ natural, f.symbol, natural });
         } else switch (f.ret) {
             .int, .uint, .int8, .int16, .int32, .uint8, .uint16, .uint32, .byte => {
-                try self.out.print("  %main.result = call {s} @{s}()\n", .{ ret, f.symbol });
+                try self.out.print("  %main.result = call {s}{s} @{s}()\n", .{ resultExt(f.ret), ret, f.symbol });
                 if (std.mem.eql(u8, ret, "i32")) {
                     try self.out.writeAll("  ret i32 %main.result\n");
                 } else {
@@ -309,7 +325,7 @@ const Emitter = struct {
             },
             // C ignores every noninteger result and reports success. The call
             // still uses the actual return ABI, including aggregate coercions.
-            else => try self.out.print("  call {s} @{s}()\n  ret i32 0\n", .{ ret, f.symbol }),
+            else => try self.out.print("  call {s}{s} @{s}()\n  ret i32 0\n", .{ resultExt(f.ret), ret, f.symbol }),
         }
         try self.out.writeAll("}\n");
     }
@@ -324,7 +340,7 @@ const Emitter = struct {
             try self.unsupported(f.span, "declared return type");
             return;
         };
-        try self.out.print("declare {s} @{s}(", .{ ret, f.symbol });
+        try self.out.print("declare {s}{s} @{s}(", .{ resultExt(f.ret), ret, f.symbol });
         if (sret) {
             // An aggregate too large for registers is returned through a
             // caller-allocated buffer, passed as a hidden FIRST parameter. The
@@ -341,14 +357,7 @@ const Emitter = struct {
                 return;
             };
             try self.out.writeAll(t);
-            // A narrow integer or `_Bool` is extended by the caller. Getting
-            // this wrong on a boundary call is silent and platform-specific,
-            // so it is spelled (see `abi.paramExt`).
-            switch (abi.paramExt(p.ty)) {
-                .none => {},
-                .zero => try self.out.writeAll(" zeroext"),
-                .sign => try self.out.writeAll(" signext"),
-            }
+            try self.out.writeAll(argumentExt(p.ty));
         }
         try self.out.writeAll(")\n");
     }
@@ -394,7 +403,7 @@ const Emitter = struct {
         self.ret_abi = ret;
         self.sret = if (uses_sret) "%sret" else null;
 
-        try self.out.print("define {s}{s} @{s}(", .{ if (f.linkage == .internal) "internal " else "", ret, f.symbol });
+        try self.out.print("define {s}{s}{s} @{s}(", .{ if (f.linkage == .internal) "internal " else "", resultExt(f.ret), ret, f.symbol });
         if (uses_sret) {
             const natural = self.llTypeOwned(f.ret, .owned) orelse "i8";
             try self.out.print("ptr sret({s}) %sret", .{natural});
@@ -406,7 +415,7 @@ const Emitter = struct {
                 try self.unsupported(f.span, "parameter type");
                 return;
             };
-            try self.out.print("{s} %arg{d}", .{ t, i });
+            try self.out.print("{s}{s} %arg{d}", .{ t, argumentExt(p.ty), i });
         }
         try self.out.writeAll(") {\nentry:\n");
 
@@ -1470,14 +1479,14 @@ const Emitter = struct {
         } else {
             try self.out.writeAll("  ");
         }
-        try self.out.print("call {s} @{s}(", .{ ret, sym });
+        try self.out.print("call {s}{s} @{s}(", .{ resultExt(e.ty), ret, sym });
         if (via_sret) {
             try self.out.print("ptr sret({s}) {s}", .{ natural, sret_slot });
             if (vals.len != 0) try self.out.writeAll(", ");
         }
         for (vals, 0..) |v, i| {
             if (i != 0) try self.out.writeAll(", ");
-            try self.out.print("{s} {s}", .{ v.ty, v.text });
+            try self.out.print("{s}{s} {s}", .{ v.ty, argumentExt(args[i].ty), v.text });
         }
         try self.out.writeAll(")\n");
 
@@ -2197,6 +2206,23 @@ test "narrow integer parameters of a declaration carry the C caller extension" {
     try expectContains(e.text, "(i8 zeroext, i8 signext, i16 zeroext, i16 signext, i32)");
 }
 
+test "narrow C ABI: definitions and calls agree without extending an optional" {
+    var e = try emitSource(
+        \\pub fn host(copy x: Int8, copy y: Int, copy b: Bool) -> UInt16;
+        \\pub fn relay(copy x: Int8) -> UInt16 { return host(copy x, copy 3, copy true) }
+        \\pub fn tiny() -> UInt8?;
+        \\pub fn pass() -> UInt8? { return tiny() }
+    );
+    defer e.deinit();
+    try std.testing.expect(!e.bag.hasErrors());
+    try expectContains(e.text, "declare zeroext i16 @cell_host(i8 signext, i64, i1 zeroext)");
+    try expectContains(e.text, "define zeroext i16 @cell_relay(i8 signext %arg0)");
+    try expectContains(e.text, "call zeroext i16 @cell_host(i8 signext ");
+    try expectContains(e.text, ", i64 3, i1 zeroext true)");
+    try expectContains(e.text, "define i16 @cell_pass()");
+    try expectContains(e.text, "call i16 @cell_tiny()");
+}
+
 test "a module with a zero-parameter main gets a C entry point" {
     var e = try emitSource(
         \\pub fn main() { }
@@ -2254,7 +2280,7 @@ test "a UInt32 parameter lowers to i32" {
     defer e.deinit();
     try std.testing.expect(!e.bag.hasErrors());
     try expectContains(e.text, "declare i32 @cell_take(i32)");
-    try expectContains(e.text, "declare i8 @cell_take8(i8 signext)");
+    try expectContains(e.text, "declare signext i8 @cell_take8(i8 signext)");
 }
 
 test "an untyped integer literal in an Int8 slot lowers as i8" {
@@ -2281,7 +2307,7 @@ test "an untyped integer literal as a UInt32 argument lowers as i32" {
     );
     defer e.deinit();
     try std.testing.expect(!e.bag.hasErrors());
-    try expectContains(e.text, "call i8 @cell_take8(i8 1)");
+    try expectContains(e.text, "call signext i8 @cell_take8(i8 signext 1)");
     try expectContains(e.text, "call i32 @cell_take(i32 7)");
 }
 
@@ -2775,8 +2801,8 @@ test "an optional lowers to the runtime's tagged instance" {
     );
     defer e.deinit();
     try expectContains(e.text, "%cell_opt_i64 = type { i8, i64 }");
-    try expectContains(e.text, "declare i1 @cell_f([2 x i64])");
-    try expectContains(e.text, "declare i1 @cell_g(ptr)");
+    try expectContains(e.text, "declare zeroext i1 @cell_f([2 x i64])");
+    try expectContains(e.text, "declare zeroext i1 @cell_g(ptr)");
 }
 
 test "a struct returned through sret and consumed again computes correctly" {
@@ -3830,8 +3856,8 @@ test "LLVM main wrapper forwards signed and unsigned integer exit status" {
         .{ .source = "pub fn main() -> Int { return 37 }", .call = "call i64 @cell_main()", .conversion = "trunc i64 %main.result to i32", .status = 37 },
         .{ .source = "pub fn main() -> Int { return -1 }", .call = "call i64 @cell_main()", .conversion = "trunc i64 %main.result to i32", .status = 255 },
         .{ .source = "pub fn main() -> Int32 { let copy n: Int32 = 23; return n }", .call = "call i32 @cell_main()", .conversion = "ret i32 %main.result", .status = 23 },
-        .{ .source = "pub fn main() -> Int8 { let copy n: Int8 = -2; return n }", .call = "call i8 @cell_main()", .conversion = "sext i8 %main.result to i32", .status = 254 },
-        .{ .source = "pub fn main() -> UInt16 { let copy n: UInt16 = 250; return n }", .call = "call i16 @cell_main()", .conversion = "zext i16 %main.result to i32", .status = 250 },
+        .{ .source = "pub fn main() -> Int8 { let copy n: Int8 = -2; return n }", .call = "call signext i8 @cell_main()", .conversion = "sext i8 %main.result to i32", .status = 254 },
+        .{ .source = "pub fn main() -> UInt16 { let copy n: UInt16 = 250; return n }", .call = "call zeroext i16 @cell_main()", .conversion = "zext i16 %main.result to i32", .status = 250 },
         .{ .source = "pub fn main() -> UInt { let copy n: UInt = 4294967297; return n }", .call = "call i64 @cell_main()", .conversion = "trunc i64 %main.result to i32", .status = 1 },
     };
     for (cases) |case| {
@@ -3848,7 +3874,7 @@ test "LLVM main wrapper forwards signed and unsigned integer exit status" {
 
 test "LLVM main wrapper calls noninteger and indirect returns with their declared ABI" {
     const cases = [_]struct { source: []const u8, call: []const u8 }{
-        .{ .source = "pub fn main() -> Bool { return true }", .call = "call i1 @cell_main()" },
+        .{ .source = "pub fn main() -> Bool { return true }", .call = "call zeroext i1 @cell_main()" },
         .{ .source = "pub fn main() -> Float { return 1.5 }", .call = "call double @cell_main()" },
         .{ .source = "pub enum Color { Red, Blue } pub fn main() -> Color { return Color.Blue }", .call = "call i32 @cell_main()" },
         .{ .source = "pub struct Point { copy x: Int } pub fn main() -> Point { return Point { x: 29 } }", .call = "call i64 @cell_main()" },

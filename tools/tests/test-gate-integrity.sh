@@ -232,6 +232,20 @@ grep -q 'DIFFERENT calling convention' "$test_tmp/mismatch.out"
 sig_join fixture LLVM "$test_tmp/unknown.sig" "$test_tmp/unknown.sig" > "$test_tmp/unknown.out"
 [ "$fails:$sig_compared" = 2:3 ]
 grep -q 'could not parse a type' "$test_tmp/unknown.out"
+# Extension flags describe the calling convention. Changing either side of
+# a narrow scalar signature must fail even when every bit width still agrees.
+printf 'define signext i8 @cell_narrow(i16 noundef zeroext %%x) {\n' > "$test_tmp/narrow.ll"
+awk -f "$test_tmp/sig.awk" "$test_tmp/narrow.ll" > "$test_tmp/narrow.sig"
+printf 'cell_narrow\tsignext:i8|zeroext:i16\n' > "$test_tmp/narrow.expected"
+cmp "$test_tmp/narrow.expected" "$test_tmp/narrow.sig"
+for replacement in 's/signext //' 's/zeroext/signext/' 's/zeroext //'; do
+    sed "$replacement" "$test_tmp/narrow.ll" > "$test_tmp/broken.ll"
+    awk -f "$test_tmp/sig.awk" "$test_tmp/broken.ll" > "$test_tmp/broken.sig"
+    fails=0
+    sig_join narrow LLVM "$test_tmp/narrow.sig" "$test_tmp/broken.sig" > "$test_tmp/broken.out"
+    [ "$fails" = 1 ]
+    grep -q 'DIFFERENT calling convention' "$test_tmp/broken.out"
+done
 # Exercise the linkage verdict with real independently compiled hosts. The
 # private definition is static; its public wrapper calls it successfully.
 cat > "$test_tmp/linkage.c" <<'LINKAGE_C'
