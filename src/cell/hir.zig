@@ -2081,8 +2081,8 @@ const Lowerer = struct {
                 const bitwise = b.op == .bit_and or b.op == .bit_or or b.op == .bit_xor;
                 // Only a literal takes its peer's type. Lower nonliteral operands
                 // in source order, and never apply shift-result context to counts.
-                const left_literal = isIntegerLiteral(b.left);
-                const right_literal = isIntegerLiteral(b.right);
+                const left_literal = b.left.integerLiteral() != null;
+                const right_literal = b.right.integerLiteral() != null;
                 const left = try self.box(try self.lowerExpr(b.left));
                 const right = try self.box(try self.lowerExprIn(b.right, if (bitwise and right_literal) left.ty else null));
                 if (bitwise and left_literal and !right_literal) left.* = try self.lowerExprIn(b.left, right.ty);
@@ -3040,8 +3040,8 @@ const Lowerer = struct {
         expected: ?Ty,
     ) LowerError!?Expr {
         const dest = expected orelse return null;
-        if (!isIntegerWidth(dest)) return null;
-        const v = astIntLiteral(operand) orelse return null;
+        if (dest.integerBits() == null) return null;
+        const v = operand.integerLiteral() orelse return null;
         if (v == std.math.minInt(i64)) {
             try self.cannotLower(span, "integer literal does not fit the destination width");
             return self.lit(span, types.t_unknown, .{ .int_const = 0 });
@@ -3050,54 +3050,13 @@ const Lowerer = struct {
     }
 };
 
-fn isIntegerLiteral(e: *const ast.Expr) bool {
-    return switch (e.kind) {
-        .int => true,
-        .annotated => |a| isIntegerLiteral(a.value),
-        .unary => |u| u.op == .neg and astIntLiteral(u.operand) != null,
-        else => false,
-    };
-}
-
-fn astIntLiteral(e: *const ast.Expr) ?i64 {
-    var cur = e;
-    while (true) {
-        switch (cur.kind) {
-            .int => |v| return v,
-            .annotated => |an| cur = an.value,
-            else => return null,
-        }
-    }
-}
-
-fn isIntegerWidth(ty: Ty) bool {
-    return switch (ty) {
-        .int, .int8, .int16, .int32, .uint, .uint8, .uint16, .uint32, .byte => true,
-        else => false,
-    };
-}
-
-fn intFitsWidth(v: i64, ty: Ty) bool {
-    return switch (ty) {
-        .int => true,
-        .int8 => v >= std.math.minInt(i8) and v <= std.math.maxInt(i8),
-        .int16 => v >= std.math.minInt(i16) and v <= std.math.maxInt(i16),
-        .int32 => v >= std.math.minInt(i32) and v <= std.math.maxInt(i32),
-        .uint => v >= 0,
-        .uint8, .byte => v >= 0 and v <= std.math.maxInt(u8),
-        .uint16 => v >= 0 and v <= std.math.maxInt(u16),
-        .uint32 => v >= 0 and v <= std.math.maxInt(u32),
-        else => false,
-    };
-}
-
 /// The type an untyped integer literal takes in `expected`, or null when
 /// `expected` is an integer width the value does not fit. Null is a refusal,
 /// not a cue to truncate.
 fn intLiteralTy(v: i64, expected: ?Ty) ?Ty {
     const dest = expected orelse return types.t_int;
-    if (!isIntegerWidth(dest)) return types.t_int;
-    if (intFitsWidth(v, dest)) return dest;
+    if (dest.integerBits() == null) return types.t_int;
+    if (dest.fitsInteger(v)) return dest;
     return null;
 }
 

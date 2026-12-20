@@ -90,6 +90,22 @@ pub const Type = union(enum) {
         };
     }
 
+    /// Parsed integer tokens are i64. Apply the sign before testing the
+    /// destination, so -128 fits Int8 even though positive 128 does not.
+    pub fn fitsInteger(self: Type, value: i64) bool {
+        return switch (self) {
+            .int => true,
+            .int8 => std.math.cast(i8, value) != null,
+            .int16 => std.math.cast(i16, value) != null,
+            .int32 => std.math.cast(i32, value) != null,
+            .uint => value >= 0,
+            .uint8, .byte => std.math.cast(u8, value) != null,
+            .uint16 => std.math.cast(u16, value) != null,
+            .uint32 => std.math.cast(u32, value) != null,
+            else => false,
+        };
+    }
+
     /// Unsigned integer tags, including `Byte`. Used by the LLVM and MLIR
     /// backends to pick `udiv` / unsigned icmp rather than the signed forms.
     pub fn isUnsigned(self: Type) bool {

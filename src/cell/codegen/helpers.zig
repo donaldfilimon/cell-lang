@@ -626,10 +626,5 @@ pub fn positiveIntegerLiteral(e: *const ast.Expr) bool {
 }
 
 pub fn integerLiteral(e: *const ast.Expr) bool {
-    const inner = unwrapAnnotated(e);
-    return switch (inner.kind) {
-        .int => true,
-        .unary => |u| u.op == .neg and unwrapAnnotated(u.operand).kind == .int,
-        else => false,
-    };
+    return e.integerLiteral() != null;
 }

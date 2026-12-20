@@ -729,6 +729,16 @@ implemented**, because there is no type representation to distinguish them in.
 `Int8`, `Int16`, `UInt8`, `UInt16`, and `UInt32` are their own tags: `Int` is
 not `Int32`, and `UInt8` is not `Byte`.
 
+The checker applies the sign before testing an integer literal against its
+destination. `-128` fits `Int8`. Both `-129` and `128` are errors. Unsigned
+types and `Byte` reject negative values and accept `-0`. The same rules apply
+to typed bindings, assignments, call arguments, returns, record fields and
+the payloads of `Some`, `Ok` and `Err`. The token limit in section 2.6 still
+applies to every width, including `UInt64`. An integer literal without a
+destination has type `Int`. A valid checker result alone does not guarantee
+that an IR backend can narrow the value in every position. For example, a
+bare literal returned from an `Int8` function still lowers as `Int`.
+
 `String` is a length-prefixed `cell_str_t`, matching `runtime/cell_rt.h`.
 Section 10.3 is the ABI table. A literal bound as `arc` is now boxed
 (`cell_arc_from_string(cell_string_from_str(...))`). The `owned` gap that

@@ -40,7 +40,8 @@ pub fn main() {
     let copy want_b: Int16 = 7
     let copy want_c: UInt8 = 2
     let copy want_d: UInt16 = 4
-    let copy want_e: UInt32 = 16
+    // Nested signs must stay separate operators in C and fit as a whole.
+    let copy want_e: UInt32 = -(-16)
     if a == want_a && b == want_b && c == want_c && d == want_d && e == want_e {
         print_int(16)
     } else {

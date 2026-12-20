@@ -483,7 +483,7 @@ pub const Checker = struct {
                     if (annotated) |want| {
                         // A `let` of `()` is already refused above. Skip the
                         // mismatch so a unit initializer does not cascade.
-                        if (!annotated_unit and !accepts(want, actual, v)) {
+                        if (!annotated_unit and try needsTypeError(self, want, actual, v)) {
                             try self.errf(
                                 v.span,
                                 "cannot initialize a binding of type {s} with a value of type {s}",
@@ -507,7 +507,7 @@ pub const Checker = struct {
             .return_stmt => |*opt| {
                 if (opt.*) |*e| {
                     const actual = try self.checkExpr(e);
-                    if (!accepts(self.fn_return, actual, e)) {
+                    if (try needsTypeError(self, self.fn_return, actual, e)) {
                         try self.errf(e.span, "return type mismatch: expected {s}, found {s}", .{
                             try self.typeName(self.fn_return),
                             try self.typeName(actual),
@@ -535,7 +535,7 @@ pub const Checker = struct {
                 // checks that the value's type matches the target.
                 const target = try self.checkExpr(&a.target);
                 const value = try self.checkExpr(&a.value);
-                if (!accepts(target, value, &a.value)) {
+                if (try needsTypeError(self, target, value, &a.value)) {
                     try self.errf(
                         a.value.span,
                         "cannot assign a value of type {s} to a target of type {s}",
@@ -891,7 +891,7 @@ pub const Checker = struct {
         }
 
         for (f.params, c.args, arg_types, 0..) |want, *arg, actual, i| {
-            if (!accepts(want, actual, arg)) {
+            if (try needsTypeError(self, want, actual, arg)) {
                 try self.errf(arg.span, "argument {d} has type {s}, expected {s}", .{
                     i + 1,
                     try self.typeName(actual),
@@ -949,12 +949,7 @@ pub const Checker = struct {
                 }
                 if (op == .shl or op == .shr) {
                     const width = left.integerBits().?;
-                    const known_count: ?i64 = switch (b.right.kind) {
-                        .int => |value| value,
-                        .unary => |unary| if (unary.op == .neg and unary.operand.kind == .int) -unary.operand.kind.int else null,
-                        else => null,
-                    };
-                    if (known_count) |count| {
+                    if (b.right.integerLiteral()) |count| {
                         if (count < 0 or count >= width) try self.errf(b.right.span, "shift count must be in 0..{d}, found {d}", .{ width - 1, count });
                     }
                 } else if (!types.compatible(left, right)) {
@@ -1188,7 +1183,7 @@ pub const Checker = struct {
                 if (!std.mem.eql(u8, field.name, fi.name)) continue;
                 found = true;
                 const want = try context.resolveTypeQuiet(&field.ty);
-                if (!accepts(want, actual, &fi.value)) {
+                if (try needsTypeError(self, want, actual, &fi.value)) {
                     try self.errf(fi.span, "field '{s}' has type {s}, expected {s}", .{
                         fi.name,
                         try self.typeName(actual),
@@ -1419,77 +1414,51 @@ pub const Checker = struct {
     }
 };
 
-/// `expected` accepts `actual`, with one widening rule: an untyped numeric
-/// literal takes the expected width. Cell has no cast operator, so without this
-/// no `Byte`, `Int32`, `UInt32`, or `Float32` binding could ever be initialized.
-/// The rule applies only where an expected type exists (initializer, argument,
-/// assignment, return); a literal inside a larger arithmetic expression still
-/// types as `Int` or `Float`.
-fn accepts(expected: Type, actual: Type, value: *const ast.Expr) bool {
-    if (types.compatible(expected, actual)) return true;
-    return literalFits(expected, value);
+/// A typed slot can give a literal its width, including the payload of
+/// Some, Ok or Err. A range diagnostic names the literal and destination
+/// directly. Only unrelated type mismatches need the caller's generic error.
+fn needsTypeError(self: *Checker, expected: Type, actual: Type, value: *const ast.Expr) CheckError!bool {
+    if (types.compatible(expected, actual)) return false;
+    var target = expected;
+    var e = value;
+    while (true) switch (e.kind) {
+        .annotated => |a| e = a.value,
+        .wrap => |w| {
+            target = switch (w.ctor) {
+                .some => if (target == .optional) target.optional.* else return true,
+                .ok => if (target == .result) target.result.ok.* else return true,
+                .err => if (target == .result) target.result.err.* else return true,
+                .none => return true,
+            };
+            e = w.operand orelse return true;
+        },
+        else => break,
+    };
+    if (target.integerBits() != null) {
+        const n = e.integerLiteral() orelse return true;
+        if (!target.fitsInteger(n)) {
+            try self.errf(e.span, "integer literal {d} does not fit {s}", .{ n, try self.typeName(target) });
+        }
+        return false;
+    }
+    if (target != .float and target != .float32) return true;
+    while (true) switch (e.kind) {
+        .annotated => |a| e = a.value,
+        .unary => |u| if (u.op == .neg) {
+            e = u.operand;
+        } else return true,
+        else => return e.kind != .float,
+    };
 }
 
-/// Peer typing for integer bit operations never silently truncates a literal.
 fn integerLiteralFits(expected: Type, expr: *const ast.Expr) bool {
-    const bits = expected.integerBits() orelse return false;
-    const value: i64 = switch (expr.kind) {
-        .int => |integer| integer,
-        .unary => |unary| if (unary.op == .neg and unary.operand.kind == .int)
-            std.math.negate(unary.operand.kind.int) catch return false
-        else
-            return false,
-        else => return false,
-    };
-    if (expected.isUnsigned()) {
-        if (value < 0) return false;
-        if (bits == 64) return true;
-        const max = (@as(u64, 1) << @as(u6, @intCast(bits))) - 1;
-        return @as(u64, @intCast(value)) <= max;
-    }
-    if (bits == 64) return true;
-    const limit = @as(i64, 1) << @as(u6, @intCast(bits - 1));
-    return value >= -limit and value < limit;
+    return expected.fitsInteger(expr.integerLiteral() orelse return false);
 }
 
 fn isIndexExpr(e: *const ast.Expr) bool {
     var cur = e;
     while (cur.kind == .annotated) cur = cur.kind.annotated.value;
     return cur.kind == .index;
-}
-
-fn literalFits(expected: Type, value: *const ast.Expr) bool {
-    return switch (value.kind) {
-        .int => switch (expected) {
-            .int, .int8, .int16, .int32, .uint, .uint8, .uint16, .uint32, .byte => true,
-            else => false,
-        },
-        .float => switch (expected) {
-            .float, .float32 => true,
-            else => false,
-        },
-        .unary => |u| u.op == .neg and literalFits(expected, u.operand),
-        .annotated => |a| literalFits(expected, a.value),
-        // `Some(3)` as `Byte?` (and `Ok(3)` as `Result<Byte, E>`) is the same
-        // untyped-literal widening as a bare `3` as `Byte`: the constructor
-        // wraps the literal, it does not change its width.
-        .wrap => |w| switch (w.ctor) {
-            .some => switch (expected) {
-                .optional => |inner| if (w.operand) |o| literalFits(inner.*, o) else false,
-                else => false,
-            },
-            .ok => switch (expected) {
-                .result => |r| if (w.operand) |o| literalFits(r.ok.*, o) else false,
-                else => false,
-            },
-            .err => switch (expected) {
-                .result => |r| if (w.operand) |o| literalFits(r.err.*, o) else false,
-                else => false,
-            },
-            .none => false,
-        },
-        else => false,
-    };
 }
 
 pub const TypeError = error{TypeError};
@@ -2367,6 +2336,70 @@ test "an untyped integer literal takes the width it is assigned to" {
         \\}
     );
     try t.expectClean();
+}
+
+test "integer literal endpoints in bindings and arguments use the signed value" {
+    const Case = struct { ty: []const u8, min: i64, max: i64 };
+    for ([_]Case{
+        .{ .ty = "Int8", .min = -128, .max = 127 },
+        .{ .ty = "Int16", .min = -32768, .max = 32767 },
+        .{ .ty = "Int32", .min = -2147483648, .max = 2147483647 },
+        .{ .ty = "Byte", .min = 0, .max = 255 },
+        .{ .ty = "UInt8", .min = 0, .max = 255 },
+        .{ .ty = "UInt16", .min = 0, .max = 65535 },
+        .{ .ty = "UInt32", .min = 0, .max = 4294967295 },
+    }) |c| {
+        for ([_]i64{ c.min - 1, c.min, c.max, c.max + 1 }) |n| {
+            var t = TestModule.init();
+            defer t.deinit();
+            const alloc = t.arena_state.allocator();
+            try t.check(try std.fmt.allocPrint(alloc,
+                \\pub fn take(copy n: {s});
+                \\pub fn f() {{
+                \\    let copy v: {s} = {d}
+                \\    take(copy {d})
+                \\}}
+            , .{ c.ty, c.ty, n, n }));
+            if (n < c.min or n > c.max) {
+                try t.expectCount(2);
+                const expected = try std.fmt.allocPrint(alloc, "integer literal {d} does not fit {s}", .{ n, c.ty });
+                for (t.checker.diagnostics.list.items, 0..) |d, i| {
+                    try std.testing.expectEqualStrings(expected, d.message);
+                    try std.testing.expectEqual(.err, d.level);
+                    try std.testing.expectEqual(i + 3, d.span.line);
+                }
+            } else try t.expectClean();
+        }
+    }
+}
+
+test "integer literal range checks reach fields, assignments, returns and constructor payloads" {
+    try expectOnlyMessage("pub fn f() -> Int8 { return -(129) }", "integer literal -129 does not fit Int8");
+    try expectOnlyMessage("pub fn f() { var copy v: UInt16 = 3\n v = -1 }", "integer literal -1 does not fit UInt16");
+    try expectOnlyMessage("pub struct S { copy x: UInt8 } pub fn f() { let v = S { x: 0x1_00 } }", "integer literal 256 does not fit UInt8");
+    try expectOnlyMessage("pub fn f() { let copy v: Byte? = Some(256) }", "integer literal 256 does not fit Byte");
+    try expectOnlyMessage("pub fn f() { let copy v: Result<Int8, UInt8> = Ok(-(-128)) }", "integer literal 128 does not fit Int8");
+    try expectOnlyMessage("pub fn f() { let copy v: Result<Int8, UInt8> = Err(-1) }", "integer literal -1 does not fit UInt8");
+    try expectOnlyMessage("pub fn f() { let copy v: UInt64 = -1 }", "integer literal -1 does not fit UInt");
+    try expectOnlyMessage("pub fn f() { let copy v: UInt = -9 }", "integer literal -9 does not fit UInt");
+}
+
+test "integer literal checks preserve inferred Int, signed zero, valid floats and null payloads" {
+    var good = TestModule.init();
+    defer good.deinit();
+    try good.check(
+        \\pub fn f() -> Int8 {
+        \\    let copy inferred = 128
+        \\    let copy signed: Int64 = -9223372036854775807
+        \\    let copy u: UInt64 = 9223372036854775807
+        \\    let copy zero: Byte = -0
+        \\    let copy max: Int8 = -(-127)
+        \\    let copy none: Int8? = None
+        \\    let copy x: Float32 = -1.5
+        \\    return 7
+        \\}
+    );
+    try good.expectClean();
 }
 
 test "UInt32 typechecks and UInt8 is not Byte" {

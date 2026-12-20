@@ -1266,6 +1266,23 @@ for backend in c llvm mlir; do
     fi
 done
 
+# The common checker must refuse these before any backend emits a byte.
+# Older C output silently narrowed values the two IR backends refused.
+for value in -129 128; do
+    printf 'pub fn main() { let copy small: Int8 = %s }\n' "$value" > "$TMP/bounds.cel"
+    for backend in check c llvm mlir; do
+        if [ "$backend" = check ]; then
+            "$CELL" check "$TMP/bounds.cel" > "$TMP/bounds.out" 2> "$TMP/bounds.err"
+        else
+            "$CELL" emit --target="$backend" "$TMP/bounds.cel" > "$TMP/bounds.out" 2> "$TMP/bounds.err"
+        fi
+        if [ "$?" -ne 1 ] || [ -s "$TMP/bounds.out" ] || \
+            ! grep -Fq "integer literal $value does not fit Int8" "$TMP/bounds.err"; then
+            fail "Int8 literal $value ($backend): expected a range diagnostic and no output"
+        fi
+    done
+done
+
 for f in examples/pairing/*; do
     if ! $CELL check "$f" > /dev/null 2>&1; then
         fail "$f must pass check (stem pairing)"

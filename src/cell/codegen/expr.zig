@@ -445,8 +445,12 @@ pub fn emitUnary(self: *Generator, op: ast.UnaryOp, operand: *const ast.Expr, in
             try out.writeAll(")))");
         },
         .neg => {
-            try out.writeAll("-");
+            // Two Cell negations must not become a C pre-decrement token.
+            const inner = unwrapAnnotated(operand);
+            const nested = inner.kind == .unary and inner.kind.unary.op == .neg;
+            try out.writeAll(if (nested) "-(" else "-");
             try self.emitExpr(operand, indent);
+            if (nested) try out.writeAll(")");
         },
         .not => {
             try out.writeAll("!");

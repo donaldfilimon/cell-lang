@@ -75,6 +75,23 @@ pub const Expr = struct {
     kind: Kind,
     span: Span,
 
+    /// Recover just a signed literal through ownership prefixes and unary
+    /// minus. Do not evaluate arithmetic expressions or names as literals.
+    pub fn integerLiteral(self: *const Expr) ?i64 {
+        var e = self;
+        var negative = false;
+        while (true) switch (e.kind) {
+            .int => |v| return if (negative) std.math.negate(v) catch null else v,
+            .annotated => |a| e = a.value,
+            .unary => |u| {
+                if (u.op != .neg) return null;
+                negative = !negative;
+                e = u.operand;
+            },
+            else => return null,
+        };
+    }
+
     pub const Kind = union(enum) {
         ident: []const u8,
         int: i64,
