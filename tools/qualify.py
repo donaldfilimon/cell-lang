@@ -18,6 +18,14 @@ from typing import Any
 SCHEMA_VERSION = 1
 STAGE_RE = re.compile(r"^printf '\\n== (.+) ==\\n'$")
 HEADING_RE = re.compile(r"^== (.+) ==$")
+REQUIRED_STAGES = {
+    "build", "tests", "corpus", "backend agreement", "mlir lowering",
+    "execution", "leaks", "backend answers", "sanitized execution",
+    "declared signatures", "rule lists", "cli build/run", "prelude signatures",
+    "cli test", "grok bots",
+}
+C_LEAK_RE = re.compile(r"leaks (\S+) -> (\d+) leaks(?:, counter LIVE=(\d+))? \(pinned")
+IR_LEAK_RE = re.compile(r"ir leaks (\S+) \((\w+)\) -> counter LIVE=(\d+) \(pinned")
 
 
 def command_line(command: list[str], cwd: Path) -> str | None:
@@ -42,11 +50,16 @@ def repo_root(start: Path) -> Path:
 
 
 def stage_identities(gate: Path) -> list[str]:
-    stages = [match.group(1) for line in gate.read_text().splitlines() if (match := STAGE_RE.match(line))]
-    stages = [stage for stage in stages if stage != "verdict"]
-    if len(stages) != 11 or len(set(stages)) != 11:
-        raise RuntimeError(f"expected 11 unique gate stages, found {len(stages)}")
-    return stages
+    # The shell spells an apostrophe in a single-quoted printf as '\''.
+    stages = [match.group(1).replace(r"'\''", "'") for line in gate.read_text().splitlines()
+              if (match := STAGE_RE.match(line))]
+    if not stages or stages[-1] != "verdict" or len(stages) != len(set(stages)):
+        raise RuntimeError("expected unique gate stages followed by a verdict")
+    names = {stage.partition(" (")[0] for stage in stages[:-1]}
+    missing = REQUIRED_STAGES - names
+    if missing:
+        raise RuntimeError("gate source omitted required stages: " + ", ".join(sorted(missing)))
+    return stages[:-1]
 
 
 def validate_artifact_paths(root: Path, report: Path, log: Path) -> None:
@@ -223,9 +236,19 @@ def parse_gate(lines: list[str], identities: list[str]) -> dict[str, Any]:
             failures.append(text)
             if current:
                 records[current]["failures"].append(text)
-        leak = re.search(r"leaks ([^ ]+) -> (\d+) leaks \(pinned", line)
-        if leak and int(leak.group(2)) != 0:
-            leak_disclosures.append({"fixture": leak.group(1), "count": int(leak.group(2))})
+        if current and current.startswith("leaks") and re.match(r"\s*ok\s+(?:ir )?leaks ", line):
+            c_leak = C_LEAK_RE.search(line)
+            ir_leak = IR_LEAK_RE.search(line)
+            if c_leak and (c_leak[3] is None or int(c_leak[2]) == int(c_leak[3])):
+                fixture, backend, live = c_leak[1], "c", int(c_leak[2])
+            elif ir_leak:
+                fixture, backend, live = ir_leak[1], ir_leak[2], int(ir_leak[3])
+            else:
+                failures.append("invalid leak measurement: " + line.strip())
+                records[current]["failures"].append(failures[-1])
+                continue
+            if live:
+                leak_disclosures.append({"fixture": fixture, "backend": backend, "count": live})
         if "disagrees with C (DISCLOSED" in line:
             signature_disclosures.append(line.strip())
         if line.strip() == "clean" and current is None:
@@ -311,6 +334,8 @@ def main(argv: list[str] | None = None) -> int:
     missing = [record["name"] for record in parsed["stages"] if not record["ran"]]
     if missing:
         errors.append("required stages did not run: " + ", ".join(missing))
+    if parsed["failures"]:
+        errors.append("gate reported failed checks")
     if before != after:
         errors.append("source identity drifted while the gate ran")
     if gate_returncode is None:

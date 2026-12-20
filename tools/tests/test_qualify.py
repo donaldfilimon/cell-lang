@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +32,15 @@ printf '\n== execution ==\n'
 printf '  ok    execution\n'
 printf '\n== leaks (docs/OWNERSHIP.md R11 disclosed gaps) ==\n'
 if [ "$scenario" = disclosed ]; then printf '  ok    leaks fixture -> 3 leaks (pinned, injected)\n'; else printf '  ok    leaks fixture -> 0 leaks (pinned, injected)\n'; fi
+if [ "$scenario" = counters ]; then
+    printf '  ok    leaks unbound_list_temp -> 2000 leaks, counter LIVE=2000 (pinned, injected)\n'
+    printf '  ok    ir leaks owned_string (llvm) -> counter LIVE=8 (pinned, one witness)\n'
+    printf '  ok    ir leaks owned_string (mlir) -> counter LIVE=8 (pinned, one witness)\n'
+    printf '  ok    ir leaks closed (mlir) -> counter LIVE=0 (pinned, previously LIVE=3000)\n'
+fi
+if [ "$scenario" = conflict ]; then
+    printf '  ok    leaks mismatch -> 0 leaks, counter LIVE=1 (pinned, injected)\n'
+fi
 printf '\n== backend answers ==\n'
 printf '  ok    answers\n'
 printf '\n== sanitized execution (AddressSanitizer) ==\n'
@@ -41,6 +51,10 @@ printf '\n== declared signatures (C is the reference) ==\n'
 fi
 printf '\n== rule lists (docs agree with borrowck.zig) ==\n'
 printf '  ok    rule lists\n'
+printf '\n== cli build/run (stage 6 through the CLI, embedded runtime) ==\n'
+printf '\n== prelude signatures (emitted prototypes are in cell_rt.h) ==\n'
+printf '\n== cli test (a directory of programs through the run recipe) ==\n'
+printf '\n== grok bots (project overlays name Cell'\''s gate) ==\n'
 if [ "$scenario" = drift ] || [ "$scenario" = dirtydrift ]; then printf 'drift\n' >> tracked.txt; fi
 if [ "$scenario" = signal ]; then kill -TERM $$; fi
 if [ "$scenario" = truncated ]; then exit 0; fi
@@ -86,7 +100,11 @@ class QualifyIntegrationTests(unittest.TestCase):
         self.assertEqual(report["verdict"], "qualified")
         self.assertEqual(report["gate"]["returncode"], 0)
         self.assertEqual(report["test_counts"], {"library": 12, "cli": None, "runtime": None})
-        self.assertEqual(len(report["stages"]), 11)
+        # Keep the integration fixture synchronized with the real gate.
+        stage_identities = runpy.run_path(str(SOURCE))["stage_identities"]
+        self.assertEqual(report["required_stage_names"], stage_identities(SOURCE.with_name("check.sh")))
+        self.assertEqual(report["stages"][-1]["name"], "grok bots (project overlays name Cell's gate)")
+        self.assertTrue(all(stage["outcome"] == "passed" for stage in report["stages"]))
         self.assertTrue(Path(report["artifacts"]["log"]).read_text().endswith("  clean\n"))
 
     def test_partial_and_strict_skip(self):
@@ -103,6 +121,29 @@ class QualifyIntegrationTests(unittest.TestCase):
         release, report = self.run_qualify("disclosed", "--release")
         self.assertEqual(release.returncode, 1)
         self.assertIn("release qualification forbids disclosed defects", report["errors"])
+
+    def test_leak_counters_identify_each_backend_and_block_release(self):
+        ordinary, report = self.run_qualify("counters")
+        self.assertEqual((ordinary.returncode, report["verdict"]), (0, "disclosed"))
+        self.assertEqual(report["disclosed_defects"]["pinned_leaks"], [
+            {"fixture": "unbound_list_temp", "backend": "c", "count": 2000},
+            {"fixture": "owned_string", "backend": "llvm", "count": 8},
+            {"fixture": "owned_string", "backend": "mlir", "count": 8},
+        ])
+        release, report = self.run_qualify("counters", "--release")
+        self.assertEqual(release.returncode, 1)
+        self.assertIn("release qualification forbids disclosed defects", report["errors"])
+
+    def test_contradictory_leak_counters_fail_even_on_clean_exit(self):
+        run, report = self.run_qualify("conflict")
+        self.assertEqual((run.returncode, report["verdict"]), (1, "failed"))
+        self.assertIn("invalid leak measurement", report["failures"][0])
+
+    def test_missing_required_heading_in_source_fails_closed(self):
+        (self.root / "tools/check.sh").write_text(FAKE_GATE.replace("cli build/run (", "other ("))
+        run, report = self.run_qualify()
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("gate source omitted required stages: cli build/run", report["errors"])
 
     def test_clean_release(self):
         result, report = self.run_qualify("complete", "--release")
@@ -142,9 +183,7 @@ class QualifyIntegrationTests(unittest.TestCase):
         result, report = self.run_qualify("signal")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(report["gate"]["returncode"], -15)
-        # The LAST stage is the one an interrupted gate leaves open; it is
-        # "rule lists" since stage 11 was appended on 2026-09-15.
-        last = next(stage for stage in report["stages"] if stage["name"].startswith("rule lists"))
+        last = report["stages"][-1]
         self.assertEqual(last["outcome"], "incomplete")
         result, report = self.run_qualify("missing")
         self.assertEqual(result.returncode, 1)
@@ -155,9 +194,7 @@ class QualifyIntegrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(report["gate"]["returncode"], 0)
         self.assertIn("gate output ended without a clean verdict", report["errors"])
-        # The LAST stage is the one an interrupted gate leaves open; it is
-        # "rule lists" since stage 11 was appended on 2026-09-15.
-        last = next(stage for stage in report["stages"] if stage["name"].startswith("rule lists"))
+        last = report["stages"][-1]
         self.assertEqual(last["outcome"], "incomplete")
 
     def test_preexisting_tracked_deletion_is_measurable(self):
