@@ -30,6 +30,11 @@ pub fn addu32(copy a: UInt32, copy b: UInt32) -> UInt32 {
     return a + b
 }
 
+fn unexpected_guard() -> Bool {
+    print_int(777)
+    return true
+}
+
 pub fn main() {
     let copy a: Int8 = add8(copy 1, copy 2)
     let copy b: Int16 = add16(copy 3, copy 4)
@@ -42,7 +47,16 @@ pub fn main() {
     let copy want_d: UInt16 = 4
     // Nested signs must stay separate operators in C and fit as a whole.
     let copy want_e: UInt32 = -(-16)
-    if a == want_a && b == want_b && c == want_c && d == want_d && e == want_e {
+    // Integer patterns use the width and sign of the matched value.
+    let copy low: Int8 = -128
+    let copy high: UInt8 = 255
+    let copy signed_ok = match low { -128 => true, _ => false }
+    let copy unsigned_ok = match high {
+        -0 if unexpected_guard() => false,
+        255 => true,
+        _ => false,
+    }
+    if signed_ok && unsigned_ok && a == want_a && b == want_b && c == want_c && d == want_d && e == want_e {
         print_int(16)
     } else {
         print_int(0)

@@ -1283,6 +1283,37 @@ for value in -129 128; do
     done
 done
 
+# An out-of-range pattern used to alias a different value in LLVM and MLIR.
+# Even the guard's side effect must be unreachable through the embedded CLI.
+for kind in UInt8 Int8; do
+    case "$kind" in
+        UInt8) input=255; pattern=-1 ;;
+        Int8) input=-1; pattern=255 ;;
+    esac
+    cat > "$TMP/pattern.cel" <<EOF
+pub fn print_int(copy value: Int);
+fn guard() -> Bool { print_int(777) return true }
+pub fn main() {
+    let copy n: $kind = $input
+    print_int(match n {
+        $pattern if guard() => 9,
+        _ => 42,
+    })
+}
+EOF
+    for action in check c llvm mlir build run; do
+        case "$action" in
+            check|run) "$CELL" "$action" "$TMP/pattern.cel" ;;
+            build) "$CELL" build "$TMP/pattern.cel" -o "$TMP/pattern-$kind" ;;
+            *) "$CELL" emit --target="$action" "$TMP/pattern.cel" ;;
+        esac > "$TMP/pattern.out" 2> "$TMP/pattern.err"
+        if [ "$?" -ne 1 ] || [ -s "$TMP/pattern.out" ] || [ -e "$TMP/pattern-$kind" ] || \
+            ! grep -Fq "pattern.cel:6:9: error: integer literal $pattern does not fit $kind" "$TMP/pattern.err"; then
+            fail "$kind pattern $pattern ($action): expected a range diagnostic before emission or execution"
+        fi
+    done
+done
+
 for f in examples/pairing/*; do
     if ! $CELL check "$f" > /dev/null 2>&1; then
         fail "$f must pass check (stem pairing)"

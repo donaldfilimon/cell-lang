@@ -710,6 +710,11 @@ pub const Checker = struct {
                     self.pushScope();
                     defer self.popScope();
                     switch (arm.pattern.kind) {
+                        // Patterns already carry the signed value. Reject a lossy
+                        // comparison before an IR constant can alias another arm.
+                        .int => |n| if (scrutinee.integerBits() != null) {
+                            try checkIntegerRange(self, arm.pattern.span, scrutinee, n);
+                        },
                         .enum_variant => |variant| try self.checkEnumPattern(arm.pattern.span, variant, scrutinee),
                         .binding => |name| try self.declare(arm.pattern.span, name, .{
                             .ownership = .copy,
@@ -1436,9 +1441,7 @@ fn needsTypeError(self: *Checker, expected: Type, actual: Type, value: *const as
     };
     if (target.integerBits() != null) {
         const n = e.integerLiteral() orelse return true;
-        if (!target.fitsInteger(n)) {
-            try self.errf(e.span, "integer literal {d} does not fit {s}", .{ n, try self.typeName(target) });
-        }
+        try checkIntegerRange(self, e.span, target, n);
         return false;
     }
     if (target != .float and target != .float32) return true;
@@ -1449,6 +1452,12 @@ fn needsTypeError(self: *Checker, expected: Type, actual: Type, value: *const as
         } else return true,
         else => return e.kind != .float,
     };
+}
+
+fn checkIntegerRange(self: *Checker, span: ast.Span, target: Type, n: i64) CheckError!void {
+    if (!target.fitsInteger(n)) {
+        try self.errf(span, "integer literal {d} does not fit {s}", .{ n, try self.typeName(target) });
+    }
 }
 
 fn integerLiteralFits(expected: Type, expr: *const ast.Expr) bool {
@@ -2338,7 +2347,7 @@ test "an untyped integer literal takes the width it is assigned to" {
     try t.expectClean();
 }
 
-test "integer literal endpoints in bindings and arguments use the signed value" {
+test "integer literal endpoints in bindings, arguments and patterns use the signed value" {
     const Case = struct { ty: []const u8, min: i64, max: i64 };
     for ([_]Case{
         .{ .ty = "Int8", .min = -128, .max = 127 },
@@ -2355,13 +2364,14 @@ test "integer literal endpoints in bindings and arguments use the signed value" 
             const alloc = t.arena_state.allocator();
             try t.check(try std.fmt.allocPrint(alloc,
                 \\pub fn take(copy n: {s});
-                \\pub fn f() {{
+                \\pub fn f(copy input: {s}) {{
                 \\    let copy v: {s} = {d}
                 \\    take(copy {d})
+                \\    match input {{ {d} => 1, _ => 0 }}
                 \\}}
-            , .{ c.ty, c.ty, n, n }));
+            , .{ c.ty, c.ty, c.ty, n, n, n }));
             if (n < c.min or n > c.max) {
-                try t.expectCount(2);
+                try t.expectCount(3);
                 const expected = try std.fmt.allocPrint(alloc, "integer literal {d} does not fit {s}", .{ n, c.ty });
                 for (t.checker.diagnostics.list.items, 0..) |d, i| {
                     try std.testing.expectEqualStrings(expected, d.message);
@@ -2371,6 +2381,23 @@ test "integer literal endpoints in bindings and arguments use the signed value" 
             } else try t.expectClean();
         }
     }
+}
+
+test "integer patterns check guarded arms at the pattern span and accept signed zero" {
+    var t = TestModule.init();
+    defer t.deinit();
+    try t.check(
+        \\pub fn f(copy x: UInt64) -> Int {
+        \\    return match x {
+        \\        -1 if false => 1,
+        \\        -0 => 2,
+        \\        9223372036854775807 => 3,
+        \\        _ => 4,
+        \\    }
+        \\}
+    );
+    try t.expectCount(1);
+    try t.expectDiag(0, .err, 3, 9, "integer literal -1 does not fit UInt");
 }
 
 test "integer literal range checks reach fields, assignments, returns and constructor payloads" {

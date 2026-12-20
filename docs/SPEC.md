@@ -2036,6 +2036,12 @@ resolver should replace:
 A negative numeric pattern is folded in the parser (`-1` becomes the literal
 `-1`) because a pattern is not an expression and cannot hold a unary operator.
 
+When matching an integer, every integer pattern must fit the scrutinee's
+type under the signed literal rules of section 3.1. This check includes
+guarded arms. For example, `255` matches a `UInt8` value of 255. A pattern of
+`-1` is a check error even if its guard would return false. A pattern of
+`-0` matches zero.
+
 ### 9.2 What is missing
 
 **Designed, not implemented:**
