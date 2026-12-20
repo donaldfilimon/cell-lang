@@ -11,6 +11,115 @@ const expectAbsent = cg_tests_support.expectAbsent;
 const expectLineBefore = cg_tests_support.expectLineBefore;
 const expectOccurrences = cg_tests_support.expectOccurrences;
 
+test "exclusive replacement preserves the owner's address and leaves the setter free of drops" {
+    var e = try emitSource(
+        \\pub fn new_text() -> owned String;
+        \\pub fn set(exclusive x: String) { x = new_text() }
+        \\pub fn f() {
+        \\    var owned s: String = new_text()
+        \\    set(exclusive s)
+        \\}
+        \\pub fn forward(exclusive other: String) { set(other) }
+    );
+    defer e.deinit();
+    try expectAbsent(try fnDef(e.text, "set"), "cell_string_free");
+    try expectAbsent(try fnDef(e.text, "forward"), "cell_string_free");
+    const body = try fnDef(e.text, "f");
+    try expectContains(body,
+        \\    cell_string_t _cell_t0 = s;
+        \\    cell_set(&s);
+        \\    cell_string_free(&_cell_t0);
+    );
+    try expectOccurrences(body, "cell_string_free(&s);", 1);
+    try expectCompiles(e.text);
+}
+
+test "exclusive replacement guards an unchanged caller header on early exit" {
+    var e = try emitSource(
+        \\pub fn str_len(shared s: String) -> Int;
+        \\pub fn shorten(exclusive s: String) {
+        \\    if str_len(shared s) < 10 { return }
+        \\    s = "done"
+        \\}
+        \\pub fn f() {
+        \\    var owned text: String = "old"
+        \\    shorten(exclusive text)
+        \\}
+    );
+    defer e.deinit();
+    try expectAbsent(try fnDef(e.text, "shorten"), "cell_string_free");
+    const body = try fnDef(e.text, "f");
+    try expectContains(body,
+        \\    cell_string_t _cell_t0 = text;
+        \\    cell_shorten(&text);
+        \\    cell_string_free_replaced(&_cell_t0, &text);
+    );
+    try expectOccurrences(body, "cell_string_free(&text);", 1);
+    try expectAbsent(body, "cell_string_free(&_cell_t0);");
+    try expectCompiles(e.text);
+}
+
+test "exclusive replacement avoids live temporary names through the raw C emitter" {
+    var e = try emitSource(
+        \\pub fn text() -> String;
+        \\pub fn values() -> [Int];
+        \\pub fn set(exclusive a: String, exclusive b: [Int]) {
+        \\    a = text()
+        \\    b = values()
+        \\}
+        \\pub fn f() {
+        \\    var owned _cell_t0: String = text()
+        \\    var owned _cell_t1: [Int] = values()
+        \\    set(exclusive &_cell_t0, &mut _cell_t1)
+        \\}
+    );
+    defer e.deinit();
+    const body = try fnDef(e.text, "f");
+    try expectContains(body,
+        \\    cell_string_t _cell_t2 = _cell_t0;
+        \\    cell_slice_t _cell_t3 = _cell_t1;
+        \\    cell_set(&_cell_t0, &_cell_t1);
+        \\    cell_slice_free(&_cell_t3);
+        \\    cell_string_free(&_cell_t2);
+    );
+    try expectOccurrences(body, "cell_slice_free(&_cell_t1);", 1);
+    try expectOccurrences(body, "cell_string_free(&_cell_t0);", 1);
+    try expectCompiles(e.text);
+}
+
+test "exclusive replacement does not free an in-place mutation or a prior alias" {
+    var e = try emitSource(
+        \\pub fn make() -> [Int];
+        \\pub fn mutate(exclusive x: [Int]);
+        \\pub fn inspect(shared x: [Int]);
+        \\pub fn push(exclusive x: [Int]) { mutate(x) }
+        \\pub fn set(exclusive x: [Int]) { x = make() }
+        \\pub fn f() {
+        \\    var owned xs: [Int] = make()
+        \\    push(exclusive xs)
+        \\}
+        \\pub fn g() {
+        \\    var owned ys: [Int] = make()
+        \\    let shared alias = ys
+        \\    inspect(shared alias)
+        \\    set(exclusive ys)
+        \\}
+        \\pub fn set_literal(exclusive x: [Int]) { x = [3, 4] }
+        \\pub fn h() {
+        \\    var owned zs: [Int] = make()
+        \\    set_literal(exclusive zs)
+        \\}
+    );
+    defer e.deinit();
+    for ([_][]const u8{ "f", "g" }) |name| {
+        const body = try fnDef(e.text, name);
+        try expectAbsent(body, "cell_slice_free(&_cell_t");
+        try expectOccurrences(body, "cell_slice_free(", 1);
+    }
+    try expectOccurrences(try fnDef(e.text, "h"), "cell_slice_free(", 2);
+    try expectCompiles(e.text);
+}
+
 test "temporary list borrow captures arguments in source order and releases in reverse" {
     var e = try emitSource(
         \\pub fn marker() -> Int;

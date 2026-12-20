@@ -129,6 +129,14 @@ void cell_slice_free(cell_slice_t *s) {
     *s = cell_slice_empty();
 }
 
+void cell_string_free_replaced(cell_string_t *saved, const cell_string_t *current) {
+    if (saved->ptr != current->ptr) cell_string_free(saved);
+}
+
+void cell_slice_free_replaced(cell_slice_t *saved, const cell_slice_t *current) {
+    if (saved->ptr != current->ptr) cell_slice_free(saved);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Arena                                                                     */
 /* ------------------------------------------------------------------------ */

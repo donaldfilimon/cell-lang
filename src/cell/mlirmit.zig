@@ -950,6 +950,7 @@ const Emitter = struct {
                     try self.unsupported(e.span, what);
                     return Value.none;
                 }
+                for (c.before) |*capture| try self.emitStmt(capture);
                 const result = try self.emitCall(e, c.symbol, c.args);
                 for (c.after) |*release| try self.emitStmt(release);
                 return result;

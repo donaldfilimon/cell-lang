@@ -228,6 +228,11 @@ are not.
 | `ir_list_literal.cell` | all five scalar list writers, return, owned argument, reassignment and loop local; prints 15157 through all three backends (IR step (d), 2026-09-24) |
 | `ir_list_order.cell` | host-observed source-order, exactly-once element evaluation; prints 246 through all three backends |
 | `borrow_list_temp.cell` | Borrowed scalar-list calls, literals and indexes, with an early return and loop jumps in later arguments. The answer is 146 on C, LLVM and MLIR. |
+| `exclusive_aggregates.cell` | Whole String, scalar list and optional writes through exclusive addresses. The caller releases the replaced buffers and the output is 7320. |
+| `exclusive_replace.cell` | Repeated two-owner setters, an early return and a list growth operation. The output is 135 with six allocations and six frees on all backends. |
+| `exclusive_empty.cell` | Clearing and filling a list repeatedly, including a null initial header. The output is 705. |
+| `exclusive_spellings.cell` | Five ways to pass two exclusive arguments, including a keyword that overrides a sigil. The output is 42. |
+| `exclusive_guarded.cell` | One branch clears the list and returns. Later calls replace both buffers on opposite branches. All backends print 4127 and release all seven allocations. |
 | `early_return.cell` | an `if` branch or `match` arm that always leaves keeps its moves out of the code after it; prints 1124 through all three backends |
 | `results_wide.cell` | 16-byte per-pair Results with a 64-bit error; prints -8999999983 through all three backends |
 | `results_small.cell` | 8-byte and 2-byte per-pair Results crossing calls in one word; prints 7533 through all three backends |
@@ -282,6 +287,10 @@ Programs a conforming Cell implementation must reject. Each file declares
 R14 files are rejected, and so is call-site mismatch (R15) since `67529a9`:
 the parser now keeps the argument ownership prefix and borrowck compares it
 against the parameter.
+
+`exclusive_alias.cell` passes the same owner to both exclusive parameters of
+a setter. All three emit targets must reject the overlapping loans under R5
+and write no generated code.
 
 `owned_from_borrow.cell` carries R18, an `owned` binding initialized from a
 borrow, and it is one file rather than nine because the point is that the nine

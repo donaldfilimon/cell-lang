@@ -1443,13 +1443,53 @@ returning a scalar or unit now preserve the ordinary exit cleanup and
 String replacement releases. The caller still skips moved values.
 All three backends print 44 and free all nine allocations.
 
-**Open on all three backends.** `examples/exclusive_aggregates.cell` prints
-7320 with four allocations, two frees and two live blocks. The caller frees
-the final values. The original String and list disappear when the callee
-overwrites each through an `exclusive` parameter. Section 7 of `cell_rt.h`
-permits mutation and forbids the callee from freeing its borrow. A release
-must distinguish whole-value replacement from an in-place mutation or
-reallocation. Gate stage 7 now tracks the two original buffers.
+**Whole-buffer replacement through an exclusive borrow.** Section 7 of
+`cell_rt.h` permits mutation and forbids the callee from freeing its borrow.
+For a proven replacement, the caller saves the old headers, passes the
+original addresses and releases the saved buffers after the call. The
+ordinary scope drops still release the new values. Comparing pointers after
+an unknown call cannot establish this fact because `realloc` can already
+have released the old buffer.
+
+Borrow checking records this fact for a standalone call with a visible unit
+body whose paths make at most one whole assignment per exclusive parameter.
+Each parameter must have a possible assignment. The checker follows blocks
+of `if` and `else`, ignoring returning paths when it merges possible prior
+writes. Guards may combine scalar literals and direct shared `str_len` or
+`bytes_len` queries. The only permitted exits are bare returns.
+Each right-hand side must be a fresh String or scalar list literal, or a
+zero-argument call returning the corresponding owned type. Each argument
+must name a distinct mutable, explicitly typed owned local in the same block,
+initialized the same way. Only a previously proven setter can have used that
+local since initialization. This excludes forwarded borrows, aliases, moves,
+fields, opaque predicates and in-place mutation from this proof.
+
+For conditional setters the caller compares the saved and current data
+pointers separately for each owner. The original allocation must still be
+live by the proof above. A different pointer therefore means the old storage
+can be freed, including when the new header is empty. An unchanged pointer
+leaves the original buffer for its ordinary cleanup. A null saved pointer
+needs no release. This comparison never runs after unproven calls.
+
+The direct argument may be a bare name or use `exclusive`, `&mut`, `&var`,
+`&exclusive` or `exclusive &`. R15 determines the effective mode. Saving the
+header peels one sigil to reach the owner while the setter still receives its
+address. The empty list `[]` writes a null header, so it also replaces a
+previous allocation. Repeated clear and fill operations remain eligible.
+
+At `1d7e388` the original String and list in `examples/exclusive_aggregates.cell`
+leaked. C, LLVM and MLIR now print 7320 with four allocations and four frees.
+`examples/exclusive_replace.cell` prints 135 with six allocations and six
+frees after two calls, an early return and in-place list growth.
+`examples/exclusive_empty.cell` prints 705 with five allocations and five
+frees. `examples/exclusive_spellings.cell` prints 42 with twelve allocations
+and twelve frees. All three backends agree on both programs.
+`examples/leaks/exclusive_conditional.cell` preserves one value and replaces
+another. All three backends print 104 and free all three allocations, up
+from two before guarded release. `examples/exclusive_guarded.cell` clears
+only the list before returning, then takes opposite branches on subsequent
+calls. Each backend prints 4127 and frees all seven allocations, up from
+three. Gate stage 7 requires zero live allocations for both programs.
 
 **IR step (b), indexing, landed 2026-09-22 on the same terms.** An index is a
 call to the bounds-checked runtime reader C calls, and allocates nothing, so

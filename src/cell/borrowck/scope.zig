@@ -42,6 +42,7 @@ pub fn deinit(self: *Checker) void {
     self.moved.deinit(self.allocator);
     self.moved_paths.deinit(self.allocator);
     self.assign_liveness.deinit(self.allocator);
+    self.replacement_calls.deinit(self.allocator);
     self.field_assign_liveness.deinit(self.allocator);
     self.exit_liveness.deinit(self.allocator);
     self.skip_breaks.deinit(self.allocator);

@@ -3,6 +3,8 @@
 
 const std = @import("std");
 const ast = @import("../ast.zig");
+const types = @import("../types.zig");
+const stmtUsesName = @import("nll.zig").stmtUsesName;
 const Span = ast.Span;
 const Ownership = ast.Ownership;
 const bk_bindings = @import("bindings.zig");
@@ -787,5 +789,184 @@ pub fn checkCall(
             // argument neither moves nor borrows.
             .arc, .copy => try self.readPlace(place.?),
         }
+    }
+    if (sig) |def| try recordReplacementCall(self, c, def);
+}
+
+/// A valid path either leaves each old buffer untouched or replaces it once.
+/// No admitted operation can resize or escape the old buffer. In particular,
+/// comparing pointers after an arbitrary call is unsafe: realloc may already
+/// have freed the old one.
+const SetterProof = struct {
+    checker: *const Checker,
+    params: []const ast.Param,
+    assigned: []bool,
+    conditional: bool = false,
+
+    /// Only direct, read-only length queries on these parameters. A call
+    /// returning a Bool is not by itself proof that it has no side effects.
+    fn guard(self: SetterProof, e: *const ast.Expr) bool {
+        switch (e.kind) {
+            .int, .float, .bool => return true,
+            .binary => |op| return self.guard(op.left) and self.guard(op.right),
+            .unary => |op| return switch (op.op) {
+                .neg, .not, .bit_not => self.guard(op.operand),
+                else => false,
+            },
+            .call => |call| {
+                if (call.callee.kind != .ident or call.args.len != 1) return false;
+                const name = call.callee.kind.ident;
+                if (!std.mem.eql(u8, name, "str_len") and !std.mem.eql(u8, name, "bytes_len")) return false;
+                const query = self.checker.fns.get(name) orelse return false;
+                if (query.body != null or query.params.len != 1 or query.params[0].ownership != .shared) return false;
+                const arg = &call.args[0];
+                const place = if (refKind(arg)) |r| r.operand else if (arg.kind == .annotated) arg.kind.annotated.value else arg;
+                if (place.kind != .ident) return false;
+                for (self.params) |p| if (std.mem.eql(u8, p.name, place.kind.ident)) return sameBuffer(p.ty, query.params[0].ty);
+                return false;
+            },
+            else => return false,
+        }
+    }
+
+    /// Track possible prior writes only on paths that still fall through.
+    /// A returning arm may write before it exits. It cannot cause a second
+    /// write in the continuation. Null means the proof failed.
+    fn walk(self: *SetterProof, stmts: []const ast.Stmt, written: []bool) Error!?bool {
+        for (stmts) |s| switch (s.kind) {
+            .assign => |a| {
+                if (a.target.kind != .ident) return null;
+                for (self.params, 0..) |p, i| {
+                    if (!std.mem.eql(u8, p.name, a.target.kind.ident)) continue;
+                    if (written[i] or !freshBuffer(self.checker, &a.value, p.ty)) return null;
+                    written[i] = true;
+                    self.assigned[i] = true;
+                    break;
+                } else return null;
+            },
+            .return_stmt => |value| return if (value == null) false else null,
+            .expr => |e| {
+                if (e.kind != .if_expr) return null;
+                const branch = e.kind.if_expr;
+                if (!self.guard(branch.cond) or branch.then_body.kind != .block) return null;
+                self.conditional = true;
+                const left = try self.checker.allocator.dupe(bool, written);
+                defer self.checker.allocator.free(left);
+                const then_continues = try self.walk(branch.then_body.kind.block, left) orelse return null;
+                const else_continues = if (branch.else_body) |other| blk: {
+                    if (other.kind != .block) return null;
+                    break :blk try self.walk(other.kind.block, written) orelse return null;
+                } else true;
+                if (!then_continues and !else_continues) return false;
+                if (!else_continues) {
+                    @memcpy(written, left);
+                } else if (then_continues) {
+                    for (written, left) |*dst, src| dst.* = dst.* or src;
+                }
+            },
+            else => return null,
+        };
+        return true;
+    }
+};
+
+fn recordReplacementCall(self: *Checker, c: *const @FieldType(ast.Expr.Kind, "call"), def: ast.FnDef) Error!void {
+    const body = def.body orelse return;
+    if (c.callee.kind != .ident or c.args.len == 0 or self.hasErrors()) return;
+    if (def.return_type) |ret| if (ret != .unit) return;
+    if (def.params.len != c.args.len) return;
+    const block = self.open_blocks.getLastOrNull() orelse return;
+    if (block.index >= block.stmts.len) return;
+    const stmt = block.stmts[block.index];
+    if (stmt.kind != .expr or stmt.kind.expr.kind != .call or stmt.kind.expr.kind.call.args.ptr != c.args.ptr) return;
+
+    for (def.params) |param| if (param.ownership != .exclusive or !plainBuffer(param.ty)) return;
+    const written = try self.allocator.alloc(bool, c.args.len);
+    defer self.allocator.free(written);
+    @memset(written, false);
+    const assigned = try self.allocator.dupe(bool, written);
+    defer self.allocator.free(assigned);
+    var proof: SetterProof = .{ .checker = self, .params = def.params, .assigned = assigned };
+    _ = try proof.walk(body, written) orelse return;
+    if (std.mem.indexOfScalar(bool, assigned, false) != null) return;
+
+    const owners = try self.arena.allocator().alloc(u32, c.args.len);
+    for (def.params, c.args, 0..) |param, *arg, i| {
+        // R15 checked the effective mode above. Peel one direct sigil in
+        // exactly the same way, including the keyword-wins `exclusive &x`.
+        const place = if (refKind(arg)) |r| r.operand else if (arg.kind == .annotated) arg.kind.annotated.value else arg;
+        if (place.kind != .ident) return;
+        const b = self.lookup(place.kind.ident) orelse return;
+        if (!b.mutable or b.ownership != .owned or b.arm_origin != .not_an_arm) return;
+        if (self.visibleArmAliasOf(b.id) != null or std.mem.indexOfScalar(u32, owners[0..i], b.id) != null) return;
+        if (!directOwner(self, block.stmts[0..block.index], b, param.ty)) return;
+        owners[i] = b.id;
+    }
+    try self.replacement_calls.put(self.allocator, @intFromPtr(c.args.ptr), .{ .owners = owners, .conditional = proof.conditional });
+}
+
+/// Prove freshness inside this block. A declaration in an enclosing scope,
+/// a named borrow (including an indirect initializer), or any intervening use
+/// other than an already proved setter breaks the chain. A loop-local owner's
+/// declaration runs afresh before its first replacement on every iteration.
+fn directOwner(self: *const Checker, prior: []const ast.Stmt, b: *const bk_model.Binding, ty: ast.TypeExpr) bool {
+    var i = prior.len;
+    while (i != 0) {
+        i -= 1;
+        const s = &prior[i];
+        if (s.kind == .let and s.kind.let.name.ptr == b.name.ptr) {
+            const l = s.kind.let;
+            if (!sameBuffer(l.ty orelse return false, ty)) return false;
+            const value = l.value orelse return false;
+            return freshBuffer(self, &value, ty);
+        }
+        if (!stmtUsesName(s, b.name)) continue;
+        if (s.kind != .expr or s.kind.expr.kind != .call) return false;
+        const proof = self.replacement_calls.get(@intFromPtr(s.kind.expr.kind.call.args.ptr)) orelse return false;
+        return std.mem.indexOfScalar(u32, proof.owners, b.id) != null;
+    }
+    return false;
+}
+
+fn plainBuffer(ty: ast.TypeExpr) bool {
+    if (ty == .name) return std.mem.eql(u8, ty.name, "String");
+    if (ty != .list or ty.list.* != .name) return false;
+    return switch (types.fromPrimitiveName(ty.list.name) orelse return false) {
+        .byte, .int, .int32, .float, .boolean => true,
+        else => false,
+    };
+}
+
+fn sameBuffer(actual: ast.TypeExpr, expected: ast.TypeExpr) bool {
+    return switch (expected) {
+        .name => actual == .name and std.mem.eql(u8, actual.name, expected.name),
+        .list => actual == .list and actual.list.* == .name and std.mem.eql(u8, actual.list.name, expected.list.name),
+        else => false,
+    };
+}
+
+fn freshBuffer(self: *const Checker, e: *const ast.Expr, ty: ast.TypeExpr) bool {
+    switch (e.kind) {
+        .string => return ty == .name,
+        .list_lit => |items| {
+            // Element expressions must not observe or mutate a parameter.
+            // [] replaces the old header with a null pointer. That is a
+            // whole write too, and the next setter can safely free null.
+            if (ty != .list) return false;
+            for (items) |item| switch (item.kind) {
+                .int, .bool, .float => {},
+                else => return false,
+            };
+            return true;
+        },
+        .call => |call| {
+            if (call.callee.kind != .ident or call.args.len != 0) return false;
+            const maker = self.fns.get(call.callee.kind.ident) orelse return false;
+            if (maker.params.len != 0) return false;
+            const result = maker.return_type orelse return false;
+            if (result == .ref) return result.ref.ownership == .owned and sameBuffer(result.ref.inner.*, ty);
+            return sameBuffer(result, ty);
+        },
+        else => return false,
     }
 }

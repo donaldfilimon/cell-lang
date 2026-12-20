@@ -232,6 +232,8 @@ pub const Runtime = enum {
     string_free,
     /// `void cell_slice_free(cell_slice_t *value)` for scalar-element lists.
     slice_free,
+    string_free_replaced,
+    slice_free_replaced,
     /// `cell_opt_byte_t cell_str_byte_at(cell_str_t s, int64_t index)`.
     str_byte_at,
     /// `cell_opt_byte_t cell_bytes_at(cell_slice_t xs, int64_t index)`.
@@ -285,6 +287,8 @@ pub const runtime_callees = [_]RuntimeCallee{
         .ret = types.t_unit,
         .ret_ownership = .owned,
     },
+    guardedRelease("$rt.string_free_replaced", "cell_string_free_replaced", types.t_string),
+    guardedRelease("$rt.slice_free_replaced", "cell_slice_free_replaced", .{ .list = &types.t_int }),
     indexReader("$rt.str_byte_at", "cell_str_byte_at", types.t_string, &types.t_byte),
     indexReader("$rt.bytes_at", "cell_bytes_at", .{ .list = &types.t_byte }, &types.t_byte),
     indexReader("$rt.list_i64_at", "cell_list_i64_at", .{ .list = &types.t_int }, &types.t_int),
@@ -420,6 +424,21 @@ fn astBranchDiverges(e: *const ast.Expr) bool {
     }
 }
 
+/// Both parameters use the header pointer ABI. The runtime only reads the
+/// current header, while a shared String would pass a view by value.
+fn guardedRelease(comptime name: []const u8, comptime symbol: []const u8, comptime ty: Ty) RuntimeCallee {
+    return .{
+        .name = name,
+        .symbol = symbol,
+        .params = &.{
+            .{ .name = "saved", .ty = ty, .ownership = .exclusive },
+            .{ .name = "current", .ty = ty, .ownership = .exclusive },
+        },
+        .ret = types.t_unit,
+        .ret_ownership = .owned,
+    };
+}
+
 /// One checked builder: `(exclusive xs: [T], copy value: T) -> ()`.
 fn pushEntry(comptime name: []const u8, comptime symbol: []const u8, comptime elem: *const Ty) RuntimeCallee {
     return .{
@@ -549,6 +568,9 @@ pub const Expr = struct {
             modes: []ArgMode,
             /// Declared ownership of the call result, or owned when unresolved.
             ret_ownership: Ownership,
+            /// Preserve old headers for a proven exclusive setter, leaving
+            /// the arguments themselves as references to the original slots.
+            before: []const Stmt = &.{},
             /// Release temporary arguments after the call has produced its
             /// result. Keep the call itself visible to conversion and discard.
             after: []const Stmt = &.{},
@@ -2585,7 +2607,7 @@ const Lowerer = struct {
             try self.box(try self.lowerExpr(callee));
 
         const ret_ownership: Ownership = if (sig) |s| s.ret_ownership else .owned;
-        return .{
+        var result: Expr = .{
             .ty = if (sig) |s| s.ret else types.t_unknown,
             .span = span,
             .own = ret_ownership,
@@ -2598,6 +2620,51 @@ const Lowerer = struct {
                 .after = try self.callDrops(mark),
             } },
         };
+        if (self.facts) |facts| {
+            if (facts.replacement(@intFromPtr(args.ptr))) |proof| try self.captureReplacements(&result, proof);
+        }
+        return result;
+    }
+
+    fn replacementPlace(arg: *const Expr) *const Expr {
+        if (arg.kind == .unary) switch (arg.kind.unary.op) {
+            .ref_shared, .ref_exclusive => return arg.kind.unary.operand,
+            else => {},
+        };
+        return arg;
+    }
+
+    fn captureReplacements(self: *Lowerer, result: *Expr, proof: dropfacts.Replacement) LowerError!void {
+        const ids = proof.owners;
+        const call = &result.kind.call;
+        if (self.identity_failed or call.symbol == null or call.after.len != 0 or ids.len != call.args.len) return;
+        for (call.args, call.modes, ids) |*source, mode, id| {
+            const arg = replacementPlace(source);
+            if (mode.param != .exclusive or arg.kind != .ref) return;
+            const b = self.bindings.items[arg.kind.ref];
+            if (b.bc_id != id or b.is_param or !b.droppable or !b.has_initializer or b.ownership != .owned) return;
+            switch (arg.ty) {
+                .string => {},
+                .list => |elem| if (!scalarListElement(elem.*)) return,
+                else => return,
+            }
+        }
+        const before = try self.arena.alloc(Stmt, ids.len);
+        const after = try self.arena.alloc(Stmt, ids.len);
+        for (call.args, 0..) |*source, i| {
+            const arg = replacementPlace(source);
+            const slot = try self.branchScratch(arg);
+            before[i] = .{ .span = arg.span, .kind = .{ .let = .{ .slot = slot, .value = arg.* } } };
+            const old: Expr = .{ .ty = arg.ty, .span = arg.span, .own = .owned, .kind = .{ .ref = slot } };
+            const free = if (proof.conditional)
+                try self.runtimeCall(if (arg.ty == .string) .string_free_replaced else .slice_free_replaced, arg.span, &.{ old, arg.* })
+            else
+                try self.runtimeCall(if (arg.ty == .string) .string_free else .slice_free, arg.span, &.{old});
+            after[ids.len - 1 - i] = .{ .span = arg.span, .kind = .{ .expr = free } };
+        }
+        call.before = before;
+        call.after = after;
+        self.drop_inserted = true;
     }
 
     /// THE CONVERSION FUNNEL, the IR twin of `codegen.emitConversion`.

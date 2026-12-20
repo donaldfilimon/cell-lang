@@ -499,6 +499,29 @@ static void test_owned_string(void) {
 /* Lists                                                                     */
 /* ------------------------------------------------------------------------ */
 
+static void test_guarded_release(void) {
+    cell_string_t text = cell_string_from_cstr("kept");
+    cell_string_t old_text = text;
+    cell_string_free_replaced(&old_text, &text);
+    CHECK(text.ptr && old_text.ptr == text.ptr);
+    CHECK(cell_str_eq(cell_string_as_str(&text), cell_str_from_cstr("kept")));
+    text = cell_string_from_cstr("new");
+    cell_string_free_replaced(&old_text, &text);
+    CHECK(old_text.ptr == NULL);
+    CHECK(cell_str_eq(cell_string_as_str(&text), cell_str_from_cstr("new")));
+    cell_string_free(&text);
+
+    cell_slice_t list = cell_slice_alloc(sizeof(int64_t), 2);
+    cell_slice_t old_list = list;
+    cell_slice_free_replaced(&old_list, &list);
+    CHECK(list.ptr && old_list.ptr == list.ptr);
+    list = cell_slice_empty();
+    cell_slice_free_replaced(&old_list, &list);
+    CHECK(old_list.ptr == NULL && list.ptr == NULL);
+    cell_slice_free_replaced(&old_list, &list);
+    CHECK(list.ptr == NULL);
+}
+
 static void test_slice(void) {
     cell_slice_t empty = cell_slice_empty();
     CHECK(empty.ptr == NULL);
@@ -994,6 +1017,7 @@ int main(void) {
     test_drop_glue_null_is_noop();
     test_str_views();
     test_owned_string();
+    test_guarded_release();
     test_slice();
     test_optionals();
     test_result();

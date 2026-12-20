@@ -107,10 +107,24 @@ Rulings): `--target` flips from C to LLVM only when all of them read 0.
 `tools/check.sh` also measures two programs with their C hosts. In
 `examples/owned_string.cell` the host frees the argument to `take` and the
 caller frees the other eight allocations. All three backends print 44
-with zero live blocks. In `examples/exclusive_aggregates.cell` the caller
-frees the final String and list. Replacing the original buffers through
-exclusive parameters leaves two allocations live on each backend. The
-program still prints 7320. This open case prevents a clean release check.
+with zero live blocks. In `examples/exclusive_aggregates.cell` the caller now
+releases both original buffers after the unconditional setters and both
+final values at exit. All backends print 7320 with four balanced allocations.
+`examples/exclusive_replace.cell` tests repeated paired setters, an early
+return and list growth, printing 135 with six balanced allocations.
+`examples/exclusive_empty.cell` measures repeated replacement with an empty
+list and subsequent refills. All five allocations are freed. The five
+paired borrow spellings in `examples/exclusive_spellings.cell` balance all
+twelve allocations, including the mixed keyword and sigil form.
+
+`exclusive_conditional.cell` calls the same setter on two owners, one
+preserved and one overwritten. Releasing both originals would double-free
+the preserved one. Before guarded cleanup each backend left one buffer
+live. Stage 7 now checks three allocations and three frees. The program
+must print 104 and exit successfully. `examples/exclusive_guarded.cell`
+also exercises an early return after a list write and two opposite arms.
+The measured result on each backend is 4127 with seven allocations and
+seven frees. The earlier compiler released only three.
 
 R11's sixth disclosed gap (an `owned` String or list place bound as `arc`) was
 never a runtime leak: it was a C type error, then a borrowck refusal, and since

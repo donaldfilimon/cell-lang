@@ -598,6 +598,11 @@ pub fn emitCallValued(self: *Generator, c: anytype, indent: usize, value_used: b
 
     const def = callee.def orelse return self.writeCallExpr(c, callee, &.{}, indent);
     if (c.args.len != def.params.len) return self.writeCallExpr(c, callee, &.{}, indent);
+    if (self.checker) |checker| {
+        if (checker.dropFacts().replacement(@intFromPtr(c.args.ptr))) |proof| {
+            if (try emitReplacementCall(self, c, callee, proof, indent)) return;
+        }
+    }
     const temps = try self.arena.alloc(CallArg, c.args.len);
     var hoisted = false;
     for (c.args, def.params, temps) |*arg, p, *temp| {
@@ -655,6 +660,55 @@ pub fn emitCallValued(self: *Generator, c: anytype, indent: usize, value_used: b
     try out.writeAll("})");
 }
 
+/// Preserve old headers in the owning caller. The original addresses must
+/// still reach the setter. Never pass a scratch address or free the new value.
+fn emitReplacementCall(self: *Generator, c: anytype, callee: Callee, proof: @import("../dropfacts.zig").Replacement, indent: usize) EmitError!bool {
+    const owners = proof.owners;
+    if (owners.len != c.args.len) return false;
+    const saved = try self.arena.alloc(cg_model.Local, owners.len);
+    for (c.args, owners, saved) |*arg, id, *old| {
+        const place = cg_helpers.borrowOperand(arg) orelse unwrapAnnotated(arg);
+        if (place.kind != .ident) return false;
+        var i = self.locals.items.len;
+        while (i != 0) {
+            i -= 1;
+            const local = self.locals.items[i];
+            if (!std.mem.eql(u8, local.name, place.kind.ident)) continue;
+            if (local.id != id or !local.droppable or local.ownership != .owned or local.ty.pointer) return false;
+            if (local.ty.shape != .string and local.ty.shape != .slice) return false;
+            old.* = local;
+            break;
+        } else return false;
+    }
+    const out = self.writer;
+    try out.writeAll("({\n");
+    const temps = try self.arena.alloc([]const u8, saved.len);
+    for (saved, temps) |old, *name| {
+        const temp = try self.nextTemp();
+        try self.writeIndent(indent + 1);
+        try self.writeDecl(old.ty, temp);
+        try out.print(" = {s};\n", .{old.name});
+        name.* = temp;
+    }
+    try self.writeIndent(indent + 1);
+    try self.writeCallExpr(c, callee, &.{}, indent + 1);
+    try out.writeAll(";\n");
+    var i = saved.len;
+    while (i != 0) {
+        i -= 1;
+        if (proof.conditional) {
+            try self.writeIndent(indent + 1);
+            const kind = if (saved[i].ty.shape == .string) "string" else "slice";
+            try out.print("cell_{s}_free_replaced(&{s}, &{s});\n", .{ kind, temps[i], saved[i].name });
+        } else {
+            try self.emitTempRelease(indent + 1, saved[i].ty, temps[i]);
+        }
+    }
+    try self.writeIndent(indent);
+    try out.writeAll("})");
+    return true;
+}
+
 /// The call itself. `temps` may be empty, in which case this emits what
 /// `emitCall` always emitted, byte for byte. Otherwise the arguments have
 /// already been evaluated and only the ARC handles need a view conversion.
@@ -689,7 +743,16 @@ pub fn writeCallExpr(
                     }
                     continue;
                 }
-                try self.emitArgLike(arg, try self.lowerType(&p.ty, p.ownership), indent);
+                // R15: an explicit exclusive keyword wins over an inner
+                // `&`. Using the sigil's view here loses the original
+                // String or list address even when no cleanup is inserted.
+                var operand: *const ast.Expr = arg;
+                if (p.ownership == .exclusive and arg.kind == .annotated and arg.kind.annotated.ownership == .exclusive) {
+                    if (cg_helpers.borrowOperand(arg)) |place| {
+                        if (place.kind == .ident) operand = place;
+                    }
+                }
+                try self.emitArgLike(operand, try self.lowerType(&p.ty, p.ownership), indent);
                 continue;
             }
         }

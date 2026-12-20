@@ -241,6 +241,14 @@ void *cell_slice_at(const cell_slice_t *s, size_t elem_size, size_t index);
 /** Release the buffer and zero the header. Safe on an already-zeroed slice. */
 void cell_slice_free(cell_slice_t *s);
 
+/**
+ * Compiler-only cleanup for a caller's saved header. The setter must have
+ * left the original allocation live and either preserved the header or
+ * replaced it with fresh storage. Never use after an in-place resize.
+ */
+void cell_string_free_replaced(cell_string_t *saved, const cell_string_t *current);
+void cell_slice_free_replaced(cell_slice_t *saved, const cell_slice_t *current);
+
 /* ------------------------------------------------------------------------ */
 /* Optionals, T?                                                             */
 /* ------------------------------------------------------------------------ */

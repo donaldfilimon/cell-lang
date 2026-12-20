@@ -1,0 +1,11 @@
+// EXPECT: currently-rejected
+// R5. Saving the same header twice would release one buffer twice.
+pub fn fresh() -> String { return "new" }
+pub fn set_pair(exclusive a: String, exclusive b: String) {
+    a = fresh()
+    b = fresh()
+}
+pub fn main() {
+    var owned s: String = "old"
+    set_pair(exclusive s, exclusive s)
+}

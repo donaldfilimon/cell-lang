@@ -497,9 +497,18 @@ LEAK_IR_STRING_CONVERSION_MLIR=0
 LEAK_OWNED_STRING_C=0
 LEAK_OWNED_STRING_LLVM=0
 LEAK_OWNED_STRING_MLIR=0
-# A separate shape: the original String and list buffers overwritten
-# through exclusive parameters still leak. All three measured 4/2/2.
-LEAK_EXCLUSIVE_AGGREGATES=2
+# At 1d7e388 the two overwritten buffers measured 4/2/2 on each backend.
+# Caller snapshots now balance all four, and all six for the paired setter.
+LEAK_EXCLUSIVE_AGGREGATES=0
+LEAK_EXCLUSIVE_REPLACE=0
+# At 1d7e388 an empty replacement broke the whole chain (5/2/3), and
+# direct sigils bypassed the saves. All five spellings now balance 12/12.
+LEAK_EXCLUSIVE_EMPTY=0
+LEAK_EXCLUSIVE_SPELLINGS=0
+# Before path checking the single early exit measured 3/2/1 and the
+# mixed String/list setter measured 7/3/4 on all three backends.
+LEAK_EXCLUSIVE_CONDITIONAL=0
+LEAK_EXCLUSIVE_GUARDED=0
 # IR step (b), indexing (2026-09-22): examples/leaks/ir_list_index.cell,
 # three owners per call (two host lists and an owned String), 1000 calls.
 # Indexing allocates nothing; terminal scalar-return cleanup frees the owners.
@@ -691,6 +700,20 @@ fail() { printf '  FAIL  %s\n' "$*"; fails=$((fails + 1)); }
 pass() { printf '  ok    %s\n' "$*"; }
 skip() { printf '  SKIP  %s\n' "$*"; skips=$((skips + 1)); }
 
+# Accept exactly one complete macOS scanner summary. Reject conflicting
+# counts, mismatched plurality and a zero count with nonzero byte totals.
+read_leak_count() {
+    awk '
+        /^Process .*: .*leak/ {
+            reports++
+            if ($0 !~ /^Process [1-9][0-9]*: (0|[1-9][0-9]*) leaks? for (0|[1-9][0-9]*) total leaked bytes\.$/ ||
+                ($3 == 1) != ($4 == "leak") || ($3 == 0) != ($6 == 0)) bad = 1
+            count = $3
+        }
+        END { if (reports == 1 && !bad) print count }
+    '
+}
+
 # Ordinary expectations stay verbatim. The explicit escaped form accepts only
 # \n, at most 4096 encoded characters, and exactly one declaration. Shell
 # command substitution removes trailing newlines from both actual and expected.
@@ -742,6 +765,20 @@ check_expected_output() {
     [ "$EXPECT_OUTPUT_KIND" = none ] && return 0
     [ "$3" = "$EXPECT_OUTPUT_VALUE" ] ||
         fail "answers $1: $2 printed '$3', the file declares $EXPECT_OUTPUT_KIND output '$EXPECT_OUTPUT_VALUE'"
+}
+
+# A scanner's exit status belongs to the scanner. Verify the program's own
+# status and answer in a separate invocation, including the C-only ASan run.
+check_fixture_answer() {
+    if ! read_output_expectation "$1" || [ "$EXPECT_OUTPUT_KIND" = none ]; then
+        fail "$2: missing or invalid expected output in $1"
+    elif [ "$3" != 0 ]; then
+        fail "$2: $1 did not exit successfully (status $3)"
+    elif [ "$4" != "$EXPECT_OUTPUT_VALUE" ]; then
+        fail "$2: $1 printed '$4', expected '$EXPECT_OUTPUT_VALUE'"
+    else
+        pass "$2: $1 printed '$4' and exited 0"
+    fi
 }
 
 # The mlir-opt pipeline, read back out of the emitted file's own
@@ -1216,6 +1253,19 @@ for f in examples/rejected/*.cell; do
     fi
 done
 
+# Reusing an owner for two exclusive arguments must fail before any backend
+# can snapshot its buffer twice. A refusal for an unrelated reason is a failure.
+for backend in c llvm mlir; do
+    if $CELL emit --target="$backend" examples/rejected/exclusive_alias.cell \
+        > "$TMP/alias.$backend" 2> "$TMP/alias.$backend.err" \
+        || [ -s "$TMP/alias.$backend" ] \
+        || ! grep -Fq "already borrowed as exclusive" "$TMP/alias.$backend.err"; then
+        fail "exclusive_alias ($backend): expected the R5 rejection and no emitted code"
+    else
+        pass "exclusive_alias ($backend) rejected before emission"
+    fi
+done
+
 for f in examples/pairing/*; do
     if ! $CELL check "$f" > /dev/null 2>&1; then
         fail "$f must pass check (stem pairing)"
@@ -1595,8 +1645,7 @@ else
         cc "$TMP/leak_$ex.o" "$TMP/leak_host.o" "$TMP/leak_rt.o" "$TMP/leak_counter.o" $host_obj \
             -o "$TMP/leak_$ex" 2>/dev/null \
             || { fail "leaks: C link $ex"; return; }
-        got=$(leaks -atExit -- "$TMP/leak_$ex" 2>"$TMP/leak_$ex.stderr" \
-            | sed -n 's/^Process [0-9][0-9]*: \([0-9][0-9]*\) leaks for .*/\1/p' | tail -1)
+        got=$(leaks -atExit -- "$TMP/leak_$ex" 2>"$TMP/leak_$ex.stderr" | read_leak_count)
         live=$(sed -n 's/^MALLOC_COUNTER ALLOC=[0-9]* FREE=[0-9]* LIVE=\([0-9][0-9]*\)$/\1/p' "$TMP/leak_$ex.stderr" | tail -1)
         if [ -z "$got" ]; then
             fail "leaks $ex: could not parse a leak count from 'leaks -atExit' output"
@@ -1744,9 +1793,43 @@ else
     run_c_leaks owned_string examples/owned_string_host.c "$LEAK_OWNED_STRING_C" "owned String conversions and final call" examples/owned_string.cell
     run_ir_leaks owned_string llvm "$LEAK_OWNED_STRING_LLVM" "owned String conversions and final call" examples/owned_string.cell examples/owned_string_host.c
     run_ir_leaks owned_string mlir "$LEAK_OWNED_STRING_MLIR" "owned String conversions and final call" examples/owned_string.cell examples/owned_string_host.c
-    run_c_leaks exclusive_aggregates examples/exclusive_aggregates_host.c "$LEAK_EXCLUSIVE_AGGREGATES" "overwritten exclusive String and list" examples/exclusive_aggregates.cell
-    run_ir_leaks exclusive_aggregates llvm "$LEAK_EXCLUSIVE_AGGREGATES" "overwritten exclusive String and list" examples/exclusive_aggregates.cell examples/exclusive_aggregates_host.c
-    run_ir_leaks exclusive_aggregates mlir "$LEAK_EXCLUSIVE_AGGREGATES" "overwritten exclusive String and list" examples/exclusive_aggregates.cell examples/exclusive_aggregates_host.c
+    for setter in exclusive_aggregates exclusive_replace exclusive_empty exclusive_spellings exclusive_conditional exclusive_guarded; do
+        setter_src=examples/$setter.cell
+        setter_host=""
+        case "$setter" in
+            exclusive_aggregates)
+                setter_host=examples/exclusive_aggregates_host.c
+                setter_live=$LEAK_EXCLUSIVE_AGGREGATES
+                setter_alloc=4 ;;
+            exclusive_replace)
+                setter_live=$LEAK_EXCLUSIVE_REPLACE
+                setter_alloc=6 ;;
+            exclusive_empty)
+                setter_live=$LEAK_EXCLUSIVE_EMPTY
+                setter_alloc=5 ;;
+            exclusive_spellings)
+                setter_live=$LEAK_EXCLUSIVE_SPELLINGS
+                setter_alloc=12 ;;
+            exclusive_conditional)
+                setter_src=examples/leaks/$setter.cell
+                setter_live=$LEAK_EXCLUSIVE_CONDITIONAL
+                setter_alloc=3 ;;
+            exclusive_guarded)
+                setter_live=$LEAK_EXCLUSIVE_GUARDED
+                setter_alloc=7 ;;
+        esac
+        run_c_leaks "$setter" "$setter_host" "$setter_live" "exclusive replacement" "$setter_src"
+        setter_answer=$("$TMP/leak_$setter" 2>"$TMP/leak_$setter.answer.err")
+        setter_status=$?
+        check_fixture_answer "$setter_src" "counter-instrumented C" "$setter_status" "$setter_answer"
+        run_ir_leaks "$setter" llvm "$setter_live" "exclusive replacement" "$setter_src" "$setter_host"
+        run_ir_leaks "$setter" mlir "$setter_live" "exclusive replacement" "$setter_src" "$setter_host"
+        for report in "$TMP/leak_$setter.stderr" "$TMP/irleak_${setter}_llvm.stderr" "$TMP/irleak_${setter}_mlir.stderr"; do
+            [ -f "$report" ] || continue  # Missing tools and failed runs report above.
+            grep -Fxq "MALLOC_COUNTER ALLOC=$setter_alloc FREE=$((setter_alloc - setter_live)) LIVE=$setter_live" "$report" \
+                || fail "leaks $(basename "$report"): expected $setter_alloc allocations, $setter_live live"
+        done
+    done
     run_c_leaks ir_list_index examples/ir_index_host.c "$LEAK_IR_LIST_INDEX_C" "two host lists and a String released at terminal return, 2026-09-24"
     run_ir_leaks ir_list_index llvm "$LEAK_IR_LIST_INDEX_LLVM" "terminal scalar-return cleanup releases two lists and a String, 2026-09-24" examples/leaks/ir_list_index.cell examples/ir_index_host.c
     run_ir_leaks ir_list_index mlir "$LEAK_IR_LIST_INDEX_MLIR" "terminal scalar-return cleanup releases two lists and a String, 2026-09-24" examples/leaks/ir_list_index.cell examples/ir_index_host.c
@@ -1858,7 +1941,7 @@ else
     answers_mlir=yes
 fi
 
-for f in examples/*.cell examples/modules/*.cell; do
+for f in examples/*.cell examples/modules/*.cell examples/leaks/exclusive_conditional.cell; do
     n=$(printf '%s' "${f#examples/}" | sed 's|/|_|g; s|\.cell$||')
 
     # Only a `main` WITH A BODY produces a program. The rest of the corpus
@@ -1942,6 +2025,9 @@ for f in examples/*.cell examples/modules/*.cell; do
         fi
     fi
 
+    if [ "$f" = examples/leaks/exclusive_conditional.cell ] || [ "$f" = examples/exclusive_guarded.cell ]; then
+        check_fixture_answer "$f" "C" "$st_c" "$out_c"
+    fi
     [ -z "$ran" ] && continue
     answers_compared=$((answers_compared + 1))
 
@@ -2055,10 +2141,8 @@ fi
 # appears to. The C backend is also where all eight of those defects were, it
 # being the only backend that implements `arc` at all.
 #
-# The ordinary examples/leaks/ fixtures are not covered here: stage 7 owns
-# their hosts and disclosed leak counts. The narrow straight-line String
-# exceptions below instrument the runtime allocator/release used by both IR
-# objects. They do not claim that emitted LLVM/MLIR instructions are sanitized.
+# Include the conditional setter from examples/leaks/ in C execution as well
+# as the IR runtime checks. The other leak fixtures use their stage 7 hosts.
 printf '\n== sanitized execution (AddressSanitizer) ==\n'
 asan_before=$fails
 asan_ran=0
@@ -2067,12 +2151,15 @@ printf 'int main(void){return 0;}\n' > "$TMP/asan_probe.c"
 if ! cc -fsanitize=address "$TMP/asan_probe.c" -o "$TMP/asan_probe" 2>/dev/null; then
     skip "sanitized execution of every runnable example (cc -fsanitize=address does not link here)"
 else
-    for f in examples/*.cell examples/modules/*.cell; do
+    for f in examples/*.cell examples/modules/*.cell examples/leaks/exclusive_conditional.cell; do
         n=$(printf '%s' "${f#examples/}" | sed 's|/|_|g; s|\.cell$||')
         grep -q '^pub fn main() *{' "$f" || continue
 
         # An emit refusal is stage 4's subject, not this one.
-        $CELL emit "$f" > "$TMP/san_$n.c" 2>/dev/null || continue
+        if ! $CELL emit "$f" > "$TMP/san_$n.c" 2>/dev/null; then
+            [ "$f" != examples/leaks/exclusive_conditional.cell ] || fail "asan $n: C emission refused"
+            continue
+        fi
 
         host=""
         if [ -f "${f%.cell}_host.c" ]; then
@@ -2102,6 +2189,8 @@ else
             # right thing and then abort.
             fail "asan $n: exited $st under AddressSanitizer with no report"
             sed -n '1,6p' "$TMP/san_$n.err"
+        elif [ "$f" = examples/leaks/exclusive_conditional.cell ] || [ "$f" = examples/exclusive_guarded.cell ]; then
+            check_fixture_answer "$f" "C ASan" "$st" "$(cat "$TMP/san_$n.out")"
         fi
     done
 
@@ -2110,6 +2199,8 @@ else
     # a duplicate/wrong release but is not whole-program IR instrumentation.
     if cc -fsanitize=address -g -c runtime/cell_rt.c -o "$TMP/san_drop_rt.o" 2>/dev/null; then
       for drop_src in examples/owned_string.cell examples/exclusive_aggregates.cell \
+          examples/exclusive_replace.cell examples/exclusive_empty.cell examples/exclusive_spellings.cell \
+          examples/leaks/exclusive_conditional.cell examples/exclusive_guarded.cell \
           examples/borrow_list_temp.cell examples/leaks/unbound_list_temp.cell \
           examples/ir_string_exits.cell examples/ir_string_discard.cell examples/ir_string_labels.cell examples/leaks/ir_fallthrough_string.cell examples/leaks/ir_reassign_string.cell examples/leaks/ir_fallthrough_list.cell examples/leaks/ir_list_literal.cell examples/leaks/ir_string_conversion.cell examples/leaks/ir_owned_string.cell examples/leaks/ir_return_in_loop.cell examples/leaks/ir_after_loop.cell examples/leaks/ir_skip_revival.cell examples/leaks/ir_unmoved_while.cell examples/leaks/ir_branch_field.cell examples/leaks/ir_nested_field.cell examples/leaks/ir_block_record.cell examples/leaks/ir_param_record.cell examples/leaks/ir_branch_nested.cell; do
         drop_name=$(basename "$drop_src" .cell)
@@ -2118,6 +2209,11 @@ else
         case "$drop_name" in
             owned_string) drop_expected=44; drop_host=examples/owned_string_host.c ;;
             exclusive_aggregates) drop_expected=7320; drop_host=examples/exclusive_aggregates_host.c ;;
+            exclusive_replace) drop_expected=135 ;;
+            exclusive_empty) drop_expected=705 ;;
+            exclusive_spellings) drop_expected=42 ;;
+            exclusive_conditional) drop_expected=104 ;;
+            exclusive_guarded) drop_expected=4127 ;;
             borrow_list_temp) drop_expected=146 ;;
             unbound_list_temp) drop_expected=501500 ;;
             ir_string_exits) drop_expected=8000 ;;

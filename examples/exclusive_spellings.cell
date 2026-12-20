@@ -1,0 +1,21 @@
+// Each spelling borrows the same two owners. The outer keyword wins in
+// the last call. Each setter must still write through the original addresses.
+// EXPECT-OUTPUT: 42
+pub fn print_int(copy n: Int);
+pub fn str_len(shared text: String) -> Int;
+pub fn put(exclusive text: String, exclusive values: [Int]) {
+    text = "done"
+    values = [2]
+}
+
+pub fn main() {
+    var owned s: String = "a"
+    var owned xs: [Int] = [1]
+    put(exclusive s, exclusive xs)
+    put(&mut s, &mut xs)
+    put(&var s, &var xs)
+    put(&exclusive s, &exclusive xs)
+    put(exclusive &s, exclusive &xs)
+    let copy result = match xs[0] { Some(v) => v, None => 0, }
+    print_int(str_len(shared s) * 10 + result)
+}

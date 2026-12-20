@@ -11,6 +11,43 @@ set -e
 cd "$repo_dir" || exit 2
 TMP=$test_tmp
 
+# The one-block disclosure uses the scanner's singular form. An absent or
+# malformed report must never be mistaken for a clean zero.
+# Exact scanner output from the paired setters before and after the fix,
+# and the conditional fixture. The allocation summary can precede the count.
+zero='Process 52729: 0 leaks for 0 total leaked bytes.'
+single='Process 52781: 1 leak for 32 total leaked bytes.'
+multiple='Process 52662: 4 leaks for 80 total leaked bytes.'
+[ "$(printf '%s\n' "$zero" | read_leak_count)" = 0 ]
+[ "$(printf '%s\n' '104' 'Process 52781: 186 nodes malloced for 16 KB' "$single" | read_leak_count)" = 1 ]
+[ "$(printf '%s\n' "$multiple" | read_leak_count)" = 4 ]
+[ "$(printf '%s\n' 'Process 12: 2000 leaks for 64000 total leaked bytes.' | read_leak_count)" = 2000 ]
+for invalid in \
+    'Process 12: 0 leaks for garbage' \
+    'Process 12: 1 leaks for 32 total leaked bytes.' \
+    'Process 12: 2 leak for 32 total leaked bytes.' \
+    'Process 12: 0 leaks for 32 total leaked bytes.' \
+    'Process 12: 3 leaks for 0 total leaked bytes.' \
+    'Process 12: 0 leaks for 0 total leaked bytes. trailing' \
+    'MALLOC_COUNTER ALLOC=3 FREE=2 LIVE=1'; do
+    [ -z "$(printf '%s\n' "$invalid" | read_leak_count)" ]
+done
+[ -z "$(printf '%s\n' "$single" "$zero" | read_leak_count)" ]
+[ -z "$(printf '%s\n' "$zero" "$zero" | read_leak_count)" ]
+[ -z "$(printf '%s\n' 'Process 12: 0 leaks for garbage' "$zero" | read_leak_count)" ]
+
+fails=0
+conditional=examples/leaks/exclusive_conditional.cell
+check_fixture_answer "$conditional" C 0 104 > "$test_tmp/ok.log"
+[ "$fails" -eq 0 ]
+check_fixture_answer "$conditional" C 7 104 > "$test_tmp/nonzero.log"
+check_fixture_answer "$conditional" C 0 103 > "$test_tmp/wrong-answer.log"
+check_fixture_answer "$conditional" C "" "" > "$test_tmp/missing.log"
+[ "$fails" -eq 3 ]
+grep -q 'status 7' "$test_tmp/nonzero.log"
+grep -q "expected '104'" "$test_tmp/wrong-answer.log"
+fails=0
+
 # Explicit multiline expectations compare exact internal newlines. Ordinary
 # EXPECT-OUTPUT retains literal backslashes rather than decoding them.
 printf '%s\n' '// EXPECT-OUTPUT-ESCAPED: 7\n8\n16' > "$test_tmp/escaped.cell"
@@ -97,10 +134,14 @@ tag_a=$(artifact_tag examples/a/b.cell)
 tag_b=$(artifact_tag examples/a_b.cell)
 [ "$tag_a" != "$tag_b" ]
 
-accepted_examples | grep -qx 'examples/signatures/arc_string_return.cell'
-accepted_examples | grep -qx 'examples/modules/main.cell'
-accepted_examples | grep -qx 'examples/modules/geo.cell'
-accepted_examples | grep -qx 'examples/modules/grid.cell'
+# Read the complete list once. Piping into grep -q can close the pipe while
+# accepted_examples is still printing entries after the first match.
+accepted_examples > "$test_tmp/accepted"
+grep -Fxq 'examples/signatures/arc_string_return.cell' "$test_tmp/accepted"
+grep -Fxq 'examples/modules/main.cell' "$test_tmp/accepted"
+grep -Fxq 'examples/modules/geo.cell' "$test_tmp/accepted"
+grep -Fxq 'examples/modules/grid.cell' "$test_tmp/accepted"
+grep -Fxq 'examples/exclusive_guarded.cell' "$test_tmp/accepted"
 
 cat > "$test_tmp/bin/mlir-opt" <<'FAKE_OPT'
 #!/bin/sh

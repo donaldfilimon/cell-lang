@@ -1712,6 +1712,174 @@ fn checkedFn(a: std.mem.Allocator, source: []const u8) !hir.Fn {
     return lowered.findFn("f").?.*;
 }
 
+test "exclusive replacement preserves both addresses and drops saved headers only after each setter" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn text() -> String;
+        \\pub fn list() -> owned [Int];
+        \\pub fn literals(exclusive s: String, exclusive xs: [Int]) {
+        \\    s = "two"
+        \\    xs = [2, 3]
+        \\}
+        \\pub fn set(exclusive s: String, exclusive xs: [Int]) {
+        \\    xs = list()
+        \\    s = text()
+        \\}
+        \\pub fn f() {
+        \\    var owned a: String = "one"
+        \\    var owned b: [Int] = [1]
+        \\    set(exclusive a, exclusive b)
+        \\    set(a, b)
+        \\    literals(a, b)
+        \\}
+    );
+    const frees = [_][]const u8{ "cell_string_free", "cell_slice_free" };
+    for (f.body.?[2..5]) |stmt| {
+        const call = stmt.kind.expr.kind.call;
+        try std.testing.expectEqual(2, call.before.len);
+        try std.testing.expectEqual(2, call.after.len);
+        for (frees, 0..) |free, i| {
+            const original = f.body.?[i].kind.let.slot;
+            const save = call.before[i].kind.let;
+            try std.testing.expectEqual(original, save.value.?.kind.ref);
+            try std.testing.expectEqual(original, call.args[i].kind.ref);
+            try std.testing.expect(!f.bindings[save.slot].droppable);
+            try std.testing.expect(stmtFreesSlot(call.after[1 - i], free, save.slot));
+            try std.testing.expectEqual(0, countTopLevelFrees(f.body.?, free, save.slot));
+            try std.testing.expectEqual(1, countTopLevelFrees(f.body.?, free, original));
+        }
+    }
+}
+
+test "exclusive replacement saves the owner behind direct sigils without rewriting call operands" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn clear(exclusive xs: [Int]) { xs = [] }
+        \\pub fn fill(exclusive xs: [Int]) { xs = [1] }
+        \\pub fn f() {
+        \\    var owned xs: [Int] = []
+        \\    fill(&mut xs)
+        \\    clear(&var xs)
+        \\    fill(&exclusive xs)
+        \\    clear(exclusive &xs)
+        \\}
+    );
+    const original = f.body.?[0].kind.let.slot;
+    for (f.body.?[1..5]) |stmt| {
+        const call = stmt.kind.expr.kind.call;
+        try std.testing.expectEqual(1, call.before.len);
+        try std.testing.expectEqual(1, call.after.len);
+        const saved = call.before[0].kind.let;
+        try std.testing.expectEqual(original, saved.value.?.kind.ref);
+        try std.testing.expectEqual(original, call.args[0].kind.unary.operand.kind.ref);
+        try std.testing.expect(stmtFreesSlot(call.after[0], "cell_slice_free", saved.slot));
+    }
+}
+
+test "exclusive replacement guards each header independently after an early return" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn str_len(shared s: String) -> Int;
+        \\pub fn step(exclusive s: String, exclusive xs: [Int]) {
+        \\    if str_len(shared s) < 2 { xs = []
+        \\        return
+        \\    }
+        \\    xs = [2]
+        \\    s = "new"
+        \\}
+        \\pub fn f() {
+        \\    var owned a: String = "one"
+        \\    var owned b: [Int] = [1]
+        \\    step(&mut a, &mut b)
+        \\    step(a, b)
+        \\}
+    );
+    for (f.body.?[2..4]) |stmt| {
+        const call = stmt.kind.expr.kind.call;
+        try std.testing.expectEqual(2, call.before.len);
+        try std.testing.expectEqual(2, call.after.len);
+        for ([_][]const u8{ "cell_string_free_replaced", "cell_slice_free_replaced" }, 0..) |symbol, i| {
+            const save = call.before[i].kind.let;
+            const original = f.body.?[i].kind.let.slot;
+            const free = call.after[1 - i].kind.expr.kind.call;
+            try std.testing.expectEqualStrings(symbol, free.symbol.?);
+            try std.testing.expectEqual(original, save.value.?.kind.ref);
+            try std.testing.expectEqual(2, free.args.len);
+            try std.testing.expectEqual(save.slot, free.args[0].kind.ref);
+            try std.testing.expectEqual(original, free.args[1].kind.ref);
+            try std.testing.expect(!f.bindings[save.slot].droppable);
+        }
+    }
+}
+
+test "exclusive replacement declines a second possible write and a mutating guard" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn str_len(shared s: String) -> Int;
+        \\pub fn resize(exclusive xs: [Int]) -> Bool;
+        \\pub fn twice(exclusive s: String, exclusive xs: [Int]) {
+        \\    if str_len(shared s) < 2 { xs = [] }
+        \\    xs = [2]
+        \\    s = "new"
+        \\}
+        \\pub fn mutate(exclusive xs: [Int]) {
+        \\    if resize(exclusive xs) { return }
+        \\    xs = [1]
+        \\}
+        \\pub fn f() {
+        \\    var owned a: String = "a"
+        \\    var owned b: [Int] = [1]
+        \\    var owned c: [Int] = [2]
+        \\    twice(a, b)
+        \\    mutate(c)
+        \\}
+    );
+    for (f.body.?[3..5]) |stmt| {
+        const call = stmt.kind.expr.kind.call;
+        try std.testing.expectEqual(0, call.before.len);
+        try std.testing.expectEqual(0, call.after.len);
+    }
+}
+
+test "exclusive replacement declines forwarded borrows, opaque predicates, prior uses and multiple writes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn make() -> String;
+        \\pub fn opaque(exclusive s: String);
+        \\pub fn flag() -> Bool;
+        \\pub fn early(exclusive s: String) { if flag() { return }
+        \\    s = make()
+        \\}
+        \\pub fn twice(exclusive s: String) { s = make()
+        \\    s = make()
+        \\}
+        \\pub fn reset(exclusive s: String) { s = make() }
+        \\pub fn forward(exclusive s: String) { reset(exclusive s) }
+        \\pub fn f(exclusive outside: String) {
+        \\    var owned a: String = make()
+        \\    var owned b: String = make()
+        \\    var owned c: String = make()
+        \\    var owned d: String = make()
+        \\    opaque(a)
+        \\    reset(a)
+        \\    early(b)
+        \\    twice(c)
+        \\    forward(d)
+        \\    reset(outside)
+        \\}
+    );
+    for (f.body.?[4..10]) |stmt| {
+        const call = stmt.kind.expr.kind.call;
+        try std.testing.expectEqual(0, call.before.len);
+        try std.testing.expectEqual(0, call.after.len);
+    }
+}
+
 fn stmtFreesSlot(stmt: hir.Stmt, symbol: []const u8, slot: u32) bool {
     if (stmt.kind != .expr) return false;
     const call = stmt.kind.expr;

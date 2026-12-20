@@ -352,6 +352,9 @@ pub const Checker = struct {
     /// anywhere in that body (`moved_paths` is append-only, so "anywhere in
     /// the body" is a range). `while` is the only back edge Cell has.
     assign_liveness: std.ArrayList(AssignLiveness) = .empty,
+    /// Keyed by the address of the nonempty argument slice, which survives
+    /// copying the call node. Only populated by recordReplacementCall.
+    replacement_calls: std.AutoHashMapUnmanaged(usize, dropfacts.Replacement) = .empty,
     /// The FIELD-store twin of `assign_liveness` (2026-09-21): one entry per
     /// accepted store `r.f = ...` (any depth of `.field`, no deref, index or
     /// call in the chain) whose root binding is `owned` and whose target
@@ -603,6 +606,13 @@ const drop_facts_vtable: dropfacts.DropFacts.VTable = .{
         fn read(context: *const anyopaque, name_ptr: [*]const u8) bool {
             const checker: *const Checker = @ptrCast(@alignCast(context));
             return checker.assignReleasesOldValue(name_ptr);
+        }
+    }.read,
+    .replacement = struct {
+        fn read(context: *const anyopaque, key: usize) ?dropfacts.Replacement {
+            const checker: *const Checker = @ptrCast(@alignCast(context));
+            if (checker.hasErrors()) return null;
+            return checker.replacement_calls.get(key);
         }
     }.read,
     .skip_break = struct {

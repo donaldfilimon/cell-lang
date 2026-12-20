@@ -1,0 +1,21 @@
+// Replacing an allocated list with [] releases its old buffer. Repeating
+// clear or filling a null header must never free an existing second owner.
+// EXPECT-OUTPUT: 705
+pub fn print_int(copy n: Int);
+pub fn clear(exclusive xs: [Int]) { xs = [] }
+pub fn fill(exclusive xs: [Int]) { xs = [7, 5] }
+
+pub fn main() {
+    var owned xs: [Int] = [1]
+    clear(exclusive xs)
+    clear(xs)
+    fill(xs)
+    fill(xs)
+    clear(xs)
+    fill(xs)
+    var owned other: [Int] = []
+    fill(other)
+    let copy first = match xs[0] { Some(v) => v, None => 0, }
+    let copy second = match other[1] { Some(v) => v, None => 0, }
+    print_int(first * 100 + second)
+}

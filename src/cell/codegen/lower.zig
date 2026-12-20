@@ -528,9 +528,14 @@ pub fn pushLocal(
 }
 
 pub fn nextTemp(self: *Generator) Alloc![]const u8 {
-    const name = try std.fmt.allocPrint(self.arena, "_cell_t{d}", .{self.temp_counter});
-    self.temp_counter += 1;
-    return name;
+    // The standalone API preserves source names. A C declarator enters
+    // scope before its initializer, so `T _cell_t0 = _cell_t0` would read
+    // the uninitialized scratch instead of the live owner.
+    while (true) {
+        const name = try std.fmt.allocPrint(self.arena, "_cell_t{d}", .{self.temp_counter});
+        self.temp_counter += 1;
+        if (self.lookupLocal(name) == null) return name;
+    }
 }
 
 pub fn writeIndent(self: *Generator, n: usize) EmitError!void {
