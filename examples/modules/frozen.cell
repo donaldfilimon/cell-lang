@@ -1,0 +1,6 @@
+pub struct Point { x: Int, y: Int }
+pub struct Table { owned name: String, corner: Point }
+pub const CORNER = Point { x: 6, y: 7 }
+pub const TABLE = Table { name: "grid", corner: CORNER }
+pub const STEPS: [Int] = [10, 20, 30]
+pub fn mirror(copy p: Point) -> Point { return Point { x: p.y, y: p.x } }

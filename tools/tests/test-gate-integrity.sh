@@ -11,6 +11,43 @@ set -e
 cd "$repo_dir" || exit 2
 TMP=$test_tmp
 
+# The one-block disclosure uses the scanner's singular form. An absent or
+# malformed report must never be mistaken for a clean zero.
+# Exact scanner output from the paired setters before and after the fix,
+# and the conditional fixture. The allocation summary can precede the count.
+zero='Process 52729: 0 leaks for 0 total leaked bytes.'
+single='Process 52781: 1 leak for 32 total leaked bytes.'
+multiple='Process 52662: 4 leaks for 80 total leaked bytes.'
+[ "$(printf '%s\n' "$zero" | read_leak_count)" = 0 ]
+[ "$(printf '%s\n' '104' 'Process 52781: 186 nodes malloced for 16 KB' "$single" | read_leak_count)" = 1 ]
+[ "$(printf '%s\n' "$multiple" | read_leak_count)" = 4 ]
+[ "$(printf '%s\n' 'Process 12: 2000 leaks for 64000 total leaked bytes.' | read_leak_count)" = 2000 ]
+for invalid in \
+    'Process 12: 0 leaks for garbage' \
+    'Process 12: 1 leaks for 32 total leaked bytes.' \
+    'Process 12: 2 leak for 32 total leaked bytes.' \
+    'Process 12: 0 leaks for 32 total leaked bytes.' \
+    'Process 12: 3 leaks for 0 total leaked bytes.' \
+    'Process 12: 0 leaks for 0 total leaked bytes. trailing' \
+    'MALLOC_COUNTER ALLOC=3 FREE=2 LIVE=1'; do
+    [ -z "$(printf '%s\n' "$invalid" | read_leak_count)" ]
+done
+[ -z "$(printf '%s\n' "$single" "$zero" | read_leak_count)" ]
+[ -z "$(printf '%s\n' "$zero" "$zero" | read_leak_count)" ]
+[ -z "$(printf '%s\n' 'Process 12: 0 leaks for garbage' "$zero" | read_leak_count)" ]
+
+fails=0
+conditional=examples/leaks/exclusive_conditional.cell
+check_fixture_answer "$conditional" C 0 104 > "$test_tmp/ok.log"
+[ "$fails" -eq 0 ]
+check_fixture_answer "$conditional" C 7 104 > "$test_tmp/nonzero.log"
+check_fixture_answer "$conditional" C 0 103 > "$test_tmp/wrong-answer.log"
+check_fixture_answer "$conditional" C "" "" > "$test_tmp/missing.log"
+[ "$fails" -eq 3 ]
+grep -q 'status 7' "$test_tmp/nonzero.log"
+grep -q "expected '104'" "$test_tmp/wrong-answer.log"
+fails=0
+
 # Explicit multiline expectations compare exact internal newlines. Ordinary
 # EXPECT-OUTPUT retains literal backslashes rather than decoding them.
 printf '%s\n' '// EXPECT-OUTPUT-ESCAPED: 7\n8\n16' > "$test_tmp/escaped.cell"
@@ -97,10 +134,14 @@ tag_a=$(artifact_tag examples/a/b.cell)
 tag_b=$(artifact_tag examples/a_b.cell)
 [ "$tag_a" != "$tag_b" ]
 
-accepted_examples | grep -qx 'examples/signatures/arc_string_return.cell'
-accepted_examples | grep -qx 'examples/modules/main.cell'
-accepted_examples | grep -qx 'examples/modules/geo.cell'
-accepted_examples | grep -qx 'examples/modules/grid.cell'
+# Read the complete list once. Piping into grep -q can close the pipe while
+# accepted_examples is still printing entries after the first match.
+accepted_examples > "$test_tmp/accepted"
+grep -Fxq 'examples/signatures/arc_string_return.cell' "$test_tmp/accepted"
+grep -Fxq 'examples/modules/main.cell' "$test_tmp/accepted"
+grep -Fxq 'examples/modules/geo.cell' "$test_tmp/accepted"
+grep -Fxq 'examples/modules/grid.cell' "$test_tmp/accepted"
+grep -Fxq 'examples/exclusive_guarded.cell' "$test_tmp/accepted"
 
 cat > "$test_tmp/bin/mlir-opt" <<'FAKE_OPT'
 #!/bin/sh
@@ -191,6 +232,20 @@ grep -q 'DIFFERENT calling convention' "$test_tmp/mismatch.out"
 sig_join fixture LLVM "$test_tmp/unknown.sig" "$test_tmp/unknown.sig" > "$test_tmp/unknown.out"
 [ "$fails:$sig_compared" = 2:3 ]
 grep -q 'could not parse a type' "$test_tmp/unknown.out"
+# Extension flags describe the calling convention. Changing either side of
+# a narrow scalar signature must fail even when every bit width still agrees.
+printf 'define signext i8 @cell_narrow(i16 noundef zeroext %%x) {\n' > "$test_tmp/narrow.ll"
+awk -f "$test_tmp/sig.awk" "$test_tmp/narrow.ll" > "$test_tmp/narrow.sig"
+printf 'cell_narrow\tsignext:i8|zeroext:i16\n' > "$test_tmp/narrow.expected"
+cmp "$test_tmp/narrow.expected" "$test_tmp/narrow.sig"
+for replacement in 's/signext //' 's/zeroext/signext/' 's/zeroext //'; do
+    sed "$replacement" "$test_tmp/narrow.ll" > "$test_tmp/broken.ll"
+    awk -f "$test_tmp/sig.awk" "$test_tmp/broken.ll" > "$test_tmp/broken.sig"
+    fails=0
+    sig_join narrow LLVM "$test_tmp/narrow.sig" "$test_tmp/broken.sig" > "$test_tmp/broken.out"
+    [ "$fails" = 1 ]
+    grep -q 'DIFFERENT calling convention' "$test_tmp/broken.out"
+done
 # Exercise the linkage verdict with real independently compiled hosts. The
 # private definition is static; its public wrapper calls it successfully.
 cat > "$test_tmp/linkage.c" <<'LINKAGE_C'

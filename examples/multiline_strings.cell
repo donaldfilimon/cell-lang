@@ -1,0 +1,16 @@
+// Zig-style multiline string literals: each line begins with `\\`, has no
+// escapes, and adjacent lines join with a newline between them (SPEC 2.8).
+// The empty `\\` line must contribute an empty line, and spaces before each
+// `\\` are indentation, not string content.
+// EXPECT-OUTPUT-ESCAPED: alpha\nbeta\n\ngamma
+
+pub fn print(shared msg: String);
+
+pub fn main() {
+    print(
+        \\alpha
+        \\beta
+        \\
+        \\gamma
+    )
+}

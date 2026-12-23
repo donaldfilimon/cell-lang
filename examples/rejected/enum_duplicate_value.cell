@@ -1,0 +1,11 @@
+// EXPECT: currently-rejected
+// Violates: docs/SPEC.md section 8.3 (enum values are distinct).
+//
+// `C` follows `B` implicitly and lands on the value `A` already has, so a
+// `match` could not tell `A` from `C`.
+
+pub enum Code {
+    A = 1,
+    B = 0,
+    C,
+}

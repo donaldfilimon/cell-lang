@@ -112,10 +112,12 @@ pub const Struct = struct {
 pub const Enum = struct {
     name: []const u8,
     symbol: ?[]const u8 = null,
-    /// Variant i has the value i. `codegen.zig` emits an `int32_t` typedef
-    /// plus constants rather than a C `enum`, so the values are fixed by
-    /// declaration order and this IR records that rather than re-deriving it.
+    /// Variant names in declaration order. Each value comes from an explicit
+    /// discriminant where one was written, otherwise previous + 1 from 0;
+    /// `codegen.zig` emits an `int32_t` typedef plus constants so the values
+    /// stay fixed regardless of C enum defaults.
     variants: [][]const u8,
+    explicit_values: []const ?i64 = &.{},
     is_public: bool,
 };
 
@@ -232,6 +234,8 @@ pub const Runtime = enum {
     string_free,
     /// `void cell_slice_free(cell_slice_t *value)` for scalar-element lists.
     slice_free,
+    string_free_replaced,
+    slice_free_replaced,
     /// `cell_opt_byte_t cell_str_byte_at(cell_str_t s, int64_t index)`.
     str_byte_at,
     /// `cell_opt_byte_t cell_bytes_at(cell_slice_t xs, int64_t index)`.
@@ -255,6 +259,13 @@ pub const Runtime = enum {
     int_div,
     /// `uint64_t cell_int_rem(uint64_t, uint64_t, uint32_t, bool)`.
     int_rem,
+    /// `uint64_t cell_int_add(uint64_t, uint64_t, uint32_t, bool)`.
+    int_add,
+    /// `uint64_t cell_int_sub(uint64_t, uint64_t, uint32_t, bool)`. Also the
+    /// checked negation, as `0 - x`.
+    int_sub,
+    /// `uint64_t cell_int_mul(uint64_t, uint64_t, uint32_t, bool)`.
+    int_mul,
 
     pub fn callee(self: Runtime) RuntimeCallee {
         return runtime_callees[@backingInt(self)];
@@ -285,6 +296,8 @@ pub const runtime_callees = [_]RuntimeCallee{
         .ret = types.t_unit,
         .ret_ownership = .owned,
     },
+    guardedRelease("$rt.string_free_replaced", "cell_string_free_replaced", types.t_string),
+    guardedRelease("$rt.slice_free_replaced", "cell_slice_free_replaced", .{ .list = &types.t_int }),
     indexReader("$rt.str_byte_at", "cell_str_byte_at", types.t_string, &types.t_byte),
     indexReader("$rt.bytes_at", "cell_bytes_at", .{ .list = &types.t_byte }, &types.t_byte),
     indexReader("$rt.list_i64_at", "cell_list_i64_at", .{ .list = &types.t_int }, &types.t_int),
@@ -319,12 +332,15 @@ pub const runtime_callees = [_]RuntimeCallee{
         .ret = .uint,
         .ret_ownership = .owned,
     },
-    checkedDivision("$rt.int_div", "cell_int_div"),
-    checkedDivision("$rt.int_rem", "cell_int_rem"),
+    checkedInteger("$rt.int_div", "cell_int_div"),
+    checkedInteger("$rt.int_rem", "cell_int_rem"),
+    checkedInteger("$rt.int_add", "cell_int_add"),
+    checkedInteger("$rt.int_sub", "cell_int_sub"),
+    checkedInteger("$rt.int_mul", "cell_int_mul"),
 };
 
 /// `(copy left: UInt, copy right: UInt, copy width: UInt32, copy is_signed: Bool) -> UInt`.
-fn checkedDivision(comptime name: []const u8, comptime symbol: []const u8) RuntimeCallee {
+fn checkedInteger(comptime name: []const u8, comptime symbol: []const u8) RuntimeCallee {
     return .{
         .name = name,
         .symbol = symbol,
@@ -339,13 +355,34 @@ fn checkedDivision(comptime name: []const u8, comptime symbol: []const u8) Runti
     };
 }
 
-/// Whether integer `/` or `%` must go through the runtime. Only a positive
-/// literal divisor rules out both a zero divisor and MIN / -1, so everything
-/// else is checked. Both IR emitters and the lowerer ask this one question.
-pub fn needsCheckedDivision(op: ast.BinaryOp, left: *const Expr, right: *const Expr) bool {
-    if (op != .div and op != .rem) return false;
-    if (integerBitWidth(left.ty) == null) return false;
-    return !(right.kind == .int_const and right.kind.int_const > 0);
+/// The runtime call integer arithmetic needs, or null when the native
+/// instruction cannot fail. Both IR emitters and the lowerer ask this one
+/// question. A positive literal divisor rules out a zero divisor and MIN / -1;
+/// two literals whose exact result fits rule out overflow. Everything else is
+/// checked, because overflow and those divisions are undefined in the backends.
+pub fn checkedArithmetic(op: ast.BinaryOp, left: *const Expr, right: *const Expr) ?Runtime {
+    const width = integerBitWidth(left.ty) orelse return null;
+    const right_const: ?ast.IntegerLiteral = if (right.kind == .int_const) right.kind.int_const else null;
+    const runtime: Runtime = switch (op) {
+        .div, .rem => return if (right_const != null and right_const.? > 0) null else if (op == .div) .int_div else .int_rem,
+        .add => .int_add,
+        .sub => .int_sub,
+        .mul => .int_mul,
+        else => return null,
+    };
+    if (left.kind == .int_const and right_const != null and
+        ast.literalResultFits(op, left.kind.int_const, right_const.?, width, !left.ty.isUnsigned())) return null;
+    return runtime;
+}
+
+/// `v` in fixed decimal when that text reads back as exactly `v`, else null.
+/// Seventeen places hold everyday literals and no more: 1e-20 printed as 0,
+/// a silently different program, so the emitters spell the rest as bits.
+pub fn decimalFloat(arena: std.mem.Allocator, v: f64) ?[]const u8 {
+    if (!std.math.isFinite(v)) return null;
+    const text = std.fmt.allocPrint(arena, "{d:.17}", .{v}) catch return null;
+    const back = std.fmt.parseFloat(f64, text) catch return null;
+    return if (@as(u64, @bitCast(back)) == @as(u64, @bitCast(v))) text else null;
 }
 
 pub fn integerBitWidth(ty: Ty) ?u7 {
@@ -420,6 +457,21 @@ fn astBranchDiverges(e: *const ast.Expr) bool {
     }
 }
 
+/// Both parameters use the header pointer ABI. The runtime only reads the
+/// current header, while a shared String would pass a view by value.
+fn guardedRelease(comptime name: []const u8, comptime symbol: []const u8, comptime ty: Ty) RuntimeCallee {
+    return .{
+        .name = name,
+        .symbol = symbol,
+        .params = &.{
+            .{ .name = "saved", .ty = ty, .ownership = .exclusive },
+            .{ .name = "current", .ty = ty, .ownership = .exclusive },
+        },
+        .ret = types.t_unit,
+        .ret_ownership = .owned,
+    };
+}
+
 /// One checked builder: `(exclusive xs: [T], copy value: T) -> ()`.
 fn pushEntry(comptime name: []const u8, comptime symbol: []const u8, comptime elem: *const Ty) RuntimeCallee {
     return .{
@@ -435,7 +487,7 @@ fn pushEntry(comptime name: []const u8, comptime symbol: []const u8, comptime el
 }
 
 comptime {
-    std.debug.assert(runtime_callees.len == @typeInfo(Runtime).@"enum".field_names.len);
+    std.lang.assert(runtime_callees.len == @typeInfo(Runtime).@"enum".field_names.len);
 }
 
 // ---------------------------------------------------------------------------
@@ -485,7 +537,7 @@ pub const Pattern = struct {
         binding: u32,
         /// Resolved to the enum's declaration order value.
         enum_variant: struct { enum_name: []const u8, variant: []const u8, value: i64 },
-        int: i64,
+        int: ast.IntegerLiteral,
         float: f64,
         string: []const u8,
         bool: bool,
@@ -520,7 +572,7 @@ pub const Expr = struct {
     own: ?Ownership = null,
 
     pub const Kind = union(enum) {
-        int_const: i64,
+        int_const: ast.IntegerLiteral,
         float_const: f64,
         bool_const: bool,
         string_const: []const u8,
@@ -549,6 +601,12 @@ pub const Expr = struct {
             modes: []ArgMode,
             /// Declared ownership of the call result, or owned when unresolved.
             ret_ownership: Ownership,
+            /// Preserve old headers for a proven exclusive setter, leaving
+            /// the arguments themselves as references to the original slots.
+            before: []const Stmt = &.{},
+            /// Release temporary arguments after the call has produced its
+            /// result. Keep the call itself visible to conversion and discard.
+            after: []const Stmt = &.{},
         },
         field: struct { base: *Expr, sel: FieldSel },
         struct_lit: struct { name: []const u8, fields: []Expr },
@@ -756,9 +814,11 @@ const Lowerer = struct {
     /// loop's body opened. A jump leaving that loop releases the owners
     /// declared from this index on and still in scope at the jump.
     loop_scope_starts: std.ArrayList(usize) = .empty,
+    /// Owned temporaries already evaluated by enclosing calls. A later
+    /// argument can leave the call before it reaches its normal cleanup.
+    call_temps: std.ArrayList(struct { release: Stmt, loop_depth: usize }) = .empty,
 
-    /// The declared return type of the function being lowered: the expected
-    /// type of a `return Ok(..)`/`return Err(..)`, which has no type of its own.
+    /// The declared destination for a return literal or constructor.
     ret_ty: Ty = types.t_unit,
     /// The declared return ownership, the other half of a `return`'s
     /// destination for `convertTo`.
@@ -778,32 +838,37 @@ const Lowerer = struct {
     };
 
     fn run(self: *Lowerer) LowerError!Module {
-        // Pass one: named types and signatures, so order of declaration in the
-        // file does not matter to a call or a struct literal.
+        // Pass one: every type name, then the fields and signatures that use
+        // them, so order of declaration in the file does not matter.
         for (self.module.items) |item| {
             switch (item.kind) {
-                .struct_def => |s| {
-                    var fields = try self.arena.alloc(Field, s.fields.len);
-                    for (s.fields, 0..) |f, i| {
-                        fields[i] = .{
-                            .name = f.name,
-                            .ty = self.resolve(&f.ty),
-                            .ownership = f.ownership,
-                        };
-                    }
-                    try self.structs.append(self.arena, .{
-                        .name = s.name,
-                        .symbol = s.symbol,
-                        .fields = fields,
-                        .is_public = s.is_public,
-                    });
-                },
+                .struct_def => |s| try self.structs.append(self.arena, .{
+                    .name = s.name,
+                    .symbol = s.symbol,
+                    .fields = &.{},
+                    .is_public = s.is_public,
+                }),
                 .enum_def => |e| try self.enums.append(self.arena, .{
                     .name = e.name,
                     .symbol = e.symbol,
                     .variants = e.variants,
+                    .explicit_values = e.explicit_values,
                     .is_public = e.is_public,
                 }),
+                .fn_def, .const_def, .use_decl => {},
+            }
+        }
+        var next_struct: usize = 0;
+        for (self.module.items) |item| {
+            switch (item.kind) {
+                .struct_def => |s| {
+                    const fields = try self.arena.alloc(Field, s.fields.len);
+                    for (s.fields, fields) |f, *field| {
+                        field.* = .{ .name = f.name, .ty = self.resolve(&f.ty), .ownership = f.ownership };
+                    }
+                    self.structs.items[next_struct].fields = fields;
+                    next_struct += 1;
+                },
                 .fn_def => |f| try self.sigs.append(self.arena, .{
                     .name = f.name,
                     .symbol = try self.symbolFor(f),
@@ -811,7 +876,7 @@ const Lowerer = struct {
                     .ret = if (f.return_type) |*rt| self.resolve(rt) else types.t_unit,
                     .ret_ownership = returnOwnership(f.return_type),
                 }),
-                .use_decl => {},
+                .enum_def, .const_def, .use_decl => {},
             }
         }
 
@@ -919,8 +984,10 @@ const Lowerer = struct {
     /// an unmoved owner is not on `while.after`, and a moved one is skipped
     /// here because `wasMoved` is set. A field assignment is allowed through
     /// so a direct record's remaining fields can be released at this exit;
-    /// the assignment itself is not rewritten. A `match` or any other statement
-    /// still leaves that release out. A body whose length no longer matches
+    /// the assignment itself is not rewritten. A direct call statement may
+    /// still read or move an owner. Its result must need no cleanup, and
+    /// the exit checks below still exclude transferred owners. A `match` or
+    /// other statement stays outside this pass. A body whose length no longer matches
     /// the AST cannot be zipped with it and must be kept as lowered.
     /// Evaluate replacements and the return value before releasing confirmed
     /// live owners at the exit.
@@ -955,7 +1022,11 @@ const Lowerer = struct {
                     }
                 },
                 .expr => |ex| {
-                    if (ex.kind != .if_expr) return body;
+                    if (ex.kind == .if_expr) continue;
+                    if (ex.kind != .call or lowered.kind != .expr) return body;
+                    const call = lowered.kind.expr;
+                    if (call.kind != .call or call.kind.call.symbol == null) return body;
+                    if (call.ty != .unit and call.ty != .boolean and !call.ty.isNumeric()) return body;
                 },
                 else => return body,
             }
@@ -1091,6 +1162,7 @@ const Lowerer = struct {
                         .{ f.name, c.symbol, switch (@as(Runtime, @fromBackingInt(@intCast(i)))) {
                             .bits_shl, .bits_shr => "a checked integer shift",
                             .int_div, .int_rem => "a checked integer division",
+                            .int_add, .int_sub, .int_mul => "checked integer arithmetic",
                             else => "a String conversion or an index",
                         } },
                     ));
@@ -1140,7 +1212,7 @@ const Lowerer = struct {
     /// A call to a runtime callee, recorded so `resolveRuntime` declares it.
     fn runtimeCall(self: *Lowerer, id: Runtime, span: Span, args: []const Expr) LowerError!Expr {
         const c = id.callee();
-        std.debug.assert(args.len == c.params.len);
+        std.lang.assert(args.len == c.params.len);
         self.runtime_used[@backingInt(id)] = true;
         const lowered = try self.arena.dupe(Expr, args);
         var modes = try self.arena.alloc(ArgMode, args.len);
@@ -1233,6 +1305,7 @@ const Lowerer = struct {
         if (self.identity_failed) return;
         const loops = self.loop_scope_starts.items.len;
         if (n >= loops) return;
+        if (kind == .jump) try self.appendCallExits(out, loops - n);
         const start = self.loop_scope_starts.items[loops - 1 - n];
         var i = self.scope.items.len;
         while (i > start) {
@@ -1272,6 +1345,7 @@ const Lowerer = struct {
             return;
         }
         var drops: std.ArrayList(Stmt) = .empty;
+        try self.appendCallExits(&drops, 0);
         var i = self.scope.items.len;
         while (i > 0) {
             i -= 1;
@@ -1389,7 +1463,7 @@ const Lowerer = struct {
     fn astExprUses(e: *const ast.Expr, name: []const u8) bool {
         return switch (e.kind) {
             .ident => |n| std.mem.eql(u8, n, name),
-            .int, .float, .string, .bool => false,
+            .int, .float, .string, .bool, .constant, .type_value => false,
             .call => |c| blk: {
                 if (astExprUses(c.callee, name)) break :blk true;
                 for (c.args, 0..) |_, i| {
@@ -1428,7 +1502,7 @@ const Lowerer = struct {
                 }
                 break :blk false;
             },
-            .annotated => |a| astExprUses(a.value, name),
+            inline .annotated, .comptime_expr => |a| astExprUses(a.value, name),
             .wrap => |w| if (w.operand) |o| astExprUses(o, name) else false,
         };
     }
@@ -1851,8 +1925,8 @@ const Lowerer = struct {
                 return .{ .span = stmt.span, .kind = .{ .let = .{ .slot = slot, .value = value } } };
             },
             .assign => |*a| {
-                var value = try self.lowerExpr(&a.value);
                 const place = try self.lowerPlace(&a.target);
+                var value = try self.lowerStoredValue(&a.value, place.ty);
                 // The destination is the target binding, or the last field
                 // selected. An `exclusive` target is a write THROUGH the
                 // borrow into the owning pointee, so it converts like `owned`.
@@ -1902,12 +1976,7 @@ const Lowerer = struct {
             .continue_stmt => |j| return .{ .span = stmt.span, .kind = .{ .cont = try self.jumpDepth(stmt.span, j.label) } },
             .return_stmt => |*maybe| {
                 if (maybe.*) |*e| {
-                    // Destination typing stays let- and call-arg-only for
-                    // literals (`return 7` from `-> Int8` is still Int). The
-                    // one form that needs the declared return type is
-                    // `Ok`/`Err`, which has no type of its own.
-                    const expected: ?Ty = if (e.kind == .wrap) self.ret_ty else null;
-                    const value = try self.lowerExprIn(e, expected);
+                    const value = try self.lowerStoredValue(e, self.ret_ty);
                     return .{ .span = stmt.span, .kind = .{ .ret = try self.convertTo(value, self.ret_ty, self.ret_own) } };
                 }
                 return .{ .span = stmt.span, .kind = .{ .ret = null } };
@@ -2000,17 +2069,36 @@ const Lowerer = struct {
         return self.lowerExprIn(e, null);
     }
 
-    /// Lower `e`. `expected` is the type of the slot the expression fills, and
-    /// only `let` initializers and call arguments supply one. An untyped
-    /// integer literal then takes that width when the value fits; every other
-    /// form ignores it. That is not inference: it is the same destination rule
-    /// typecheck.zig already applies, so LLVM and MLIR see i8 rather than i64
-    /// for `let copy a: Int8 = 3`.
+    /// Assignment, fields and returns use the same width rule as a typed
+    /// initializer. Constructors need the slot to identify the payload type.
+    /// Keep the type and ownership conversions of other values unchanged.
+    fn lowerStoredValue(self: *Lowerer, e: *const ast.Expr, dest: Ty) LowerError!Expr {
+        var value = e;
+        while (value.kind == .annotated) value = value.kind.annotated.value;
+        return self.lowerExprIn(e, if (value.kind == .wrap or value.integerLiteral() != null) dest else null);
+    }
+
+    /// Lower `e` in a known destination when available. The integer literal
+    /// path applies the sign before checking the width, as in typecheck.zig.
     fn lowerExprIn(self: *Lowerer, e: *const ast.Expr, expected: ?Ty) LowerError!Expr {
         switch (e.kind) {
             .int => |v| return self.lowerIntLiteral(e.span, v, expected),
-            .float => |v| return self.lit(e.span, types.t_float, .{ .float_const = v }),
+            // A literal takes the destination's width, rounded once.
+            .float => |v| return if (expected != null and expected.? == .float32)
+                self.lit(e.span, types.t_float32, .{ .float_const = @as(f32, @floatCast(v)) })
+            else
+                self.lit(e.span, types.t_float, .{ .float_const = v }),
             .bool => |v| return self.lit(e.span, types.t_bool, .{ .bool_const = v }),
+            .constant => |c| return switch (c.value) {
+                .int => |v| self.lit(e.span, types.fromPrimitiveName(c.type_name).?, .{ .int_const = v }),
+                .float => |v| self.lit(e.span, types.fromPrimitiveName(c.type_name).?, .{ .float_const = v }),
+                .bool => |v| self.lit(e.span, types.t_bool, .{ .bool_const = v }),
+                .variant => |v| self.lit(e.span, .{ .enum_type = c.type_name }, .{ .enum_const = .{ .enum_name = c.type_name, .variant = v.name, .value = v.value } }),
+            },
+            .comptime_expr, .type_value => {
+                try self.cannotLower(e.span, "a compile-time expression that was never evaluated");
+                return self.lit(e.span, types.t_unknown, .{ .int_const = 0 });
+            },
             // A literal is a borrowed view of static bytes.
             .string => |v| return .{ .ty = types.t_string, .span = e.span, .kind = .{ .string_const = v }, .own = .shared },
 
@@ -2045,11 +2133,14 @@ const Lowerer = struct {
                 const bitwise = b.op == .bit_and or b.op == .bit_or or b.op == .bit_xor;
                 // Only a literal takes its peer's type. Lower nonliteral operands
                 // in source order, and never apply shift-result context to counts.
-                const left_literal = isIntegerLiteral(b.left);
-                const right_literal = isIntegerLiteral(b.right);
-                const left = try self.box(try self.lowerExpr(b.left));
-                const right = try self.box(try self.lowerExprIn(b.right, if (bitwise and right_literal) left.ty else null));
-                if (bitwise and left_literal and !right_literal) left.* = try self.lowerExprIn(b.left, right.ty);
+                const left_literal = b.left.integerLiteral() != null;
+                const right_literal = b.right.integerLiteral() != null;
+                const peer = if (bitwise and left_literal and !right_literal)
+                    try self.box(try self.lowerExpr(b.right))
+                else
+                    null;
+                const left = try self.box(try self.lowerExprIn(b.left, if (peer) |r| r.ty else null));
+                const right = peer orelse try self.box(try self.lowerExprIn(b.right, if (bitwise and right_literal) left.ty else null));
                 switch (b.op) {
                     .bit_and, .bit_or, .bit_xor, .shl, .shr => {
                         if (integerBitWidth(left.ty) == null or integerBitWidth(right.ty) == null) {
@@ -2069,13 +2160,10 @@ const Lowerer = struct {
                             try self.cannotLower(e.span, "integer operands required for '%'");
                             return self.lit(e.span, types.t_unknown, .{ .unresolved_ref = "integer operator" });
                         }
-                        if (needsCheckedDivision(b.op, left, right)) {
-                            const runtime: Runtime = if (b.op == .div) .int_div else .int_rem;
-                            self.runtime_used[@backingInt(runtime)] = true;
-                        }
                     },
                     else => {},
                 }
+                if (checkedArithmetic(b.op, left, right)) |runtime| self.runtime_used[@backingInt(runtime)] = true;
                 const ty: Ty = switch (b.op) {
                     .eq, .ne, .lt, .le, .gt, .ge, .and_op, .or_op => types.t_bool,
                     // Arithmetic takes the left operand's type. The checker has
@@ -2086,16 +2174,15 @@ const Lowerer = struct {
             },
 
             .unary => |u| {
-                if (u.op == .neg) {
-                    if (try self.lowerNegatedIntLiteral(e.span, u.operand, expected)) |folded| {
-                        return folded;
-                    }
-                }
-                const operand = try self.box(try self.lowerExpr(u.operand));
+                // Fold every leading sign together. The magnitude of Int.min
+                // cannot stand alone as a positive default Int.
+                if (e.integerLiteral()) |v| return self.lowerIntLiteral(e.span, v, expected);
+                const operand = try self.box(try self.lowerExprIn(u.operand, if (u.op == .neg) expected else null));
                 if (u.op == .bit_not and integerBitWidth(operand.ty) == null) {
                     try self.cannotLower(e.span, "integer operand required for bitwise complement");
                     return self.lit(e.span, types.t_unknown, .{ .unresolved_ref = "integer operator" });
                 }
+                if (u.op == .neg and integerBitWidth(operand.ty) != null) self.runtime_used[@backingInt(Runtime.int_sub)] = true;
                 const ty: Ty = switch (u.op) {
                     .not => types.t_bool,
                     // `&x` and `&mut x` do not change the type: ownership is
@@ -2156,7 +2243,7 @@ const Lowerer = struct {
                         var found = false;
                         for (sl.fields) |*init_field| {
                             if (std.mem.eql(u8, init_field.name, df.name)) {
-                                fields[i] = try self.lowerExpr(&init_field.value);
+                                fields[i] = try self.lowerStoredValue(&init_field.value, df.ty);
                                 // A field is a destination with a declared
                                 // ownership. An `exclusive` field is left
                                 // alone, as at a `let`.
@@ -2356,6 +2443,51 @@ const Lowerer = struct {
         }
     }
 
+    /// Capture in the argument itself so earlier effects happen first and
+    /// the named owner never enters the ordinary lexical drop pass. R8 keeps
+    /// the shared view inside the call. A place, branch or user-written
+    /// block may alias a surviving owner and must not be released here.
+    fn borrowListTemp(self: *Lowerer, source: *const ast.Expr, value: *Expr) LowerError!void {
+        if (self.facts == null or self.identity_failed or value.own != .owned) return;
+        if (value.ty != .list or !scalarListElement(value.ty.list.*)) return;
+        var inner = source;
+        while (inner.kind == .annotated) inner = inner.kind.annotated.value;
+        switch (inner.kind) {
+            .call => if (value.kind != .call or value.kind.call.ret_ownership != .owned) return,
+            .list_lit => |items| if (items.len == 0) return,
+            else => return,
+        }
+        const slot = try self.branchScratch(value);
+        const place: Expr = .{ .ty = value.ty, .span = value.span, .own = .owned, .kind = .{ .ref = slot } };
+        const capture = try self.arena.alloc(Stmt, 1);
+        capture[0] = .{ .span = value.span, .kind = .{ .let = .{ .slot = slot, .value = value.* } } };
+        value.kind = .{ .block = .{ .stmts = capture, .tail = try self.box(place) } };
+        const release = try self.runtimeCall(.slice_free, value.span, &.{place});
+        try self.call_temps.append(self.arena, .{
+            .release = .{ .span = value.span, .kind = .{ .expr = release } },
+            .loop_depth = self.loop_scope_starts.items.len,
+        });
+        self.drop_inserted = true;
+    }
+
+    fn appendCallExits(self: *Lowerer, out: *std.ArrayList(Stmt), min_depth: usize) LowerError!void {
+        var i = self.call_temps.items.len;
+        while (i > 0) {
+            i -= 1;
+            const t = self.call_temps.items[i];
+            if (t.loop_depth < min_depth) break;
+            try out.append(self.arena, t.release);
+        }
+    }
+
+    fn callDrops(self: *Lowerer, mark: usize) LowerError![]const Stmt {
+        const temps = self.call_temps.items[mark..];
+        if (temps.len == 0) return &.{};
+        const after = try self.arena.alloc(Stmt, temps.len);
+        for (temps, 0..) |t, i| after[temps.len - 1 - i] = t.release;
+        return after;
+    }
+
     /// `a[i]` as a call to the bounds-checked runtime reader C calls. The
     /// reader is picked from the base's HIR type, naming every accepted
     /// element; anything else is refused, as is an `arc` base (no retain or
@@ -2363,7 +2495,10 @@ const Lowerer = struct {
     /// base goes through `convertTo`, so an owned place becomes a view and an
     /// owned temporary stays owning, which the emitters' `fits` refuses.
     fn lowerIndex(self: *Lowerer, e: *const ast.Expr, base_ast: *const ast.Expr, index_ast: *const ast.Expr) LowerError!Expr {
+        const mark = self.call_temps.items.len;
+        defer self.call_temps.shrinkRetainingCapacity(mark);
         var base = try self.lowerExpr(base_ast);
+        try self.borrowListTemp(base_ast, &base);
         const index = try self.lowerExprIn(index_ast, types.t_int);
         if (base.own == .arc) {
             try self.cannotLower(e.span, "indexing an 'arc' value (no retain or release in the IR backends)");
@@ -2388,7 +2523,9 @@ const Lowerer = struct {
             },
         };
         if (id == .str_byte_at) base = try self.convertTo(base, types.t_string, .shared);
-        return self.runtimeCall(id, e.span, &.{ base, index });
+        var reader = try self.runtimeCall(id, e.span, &.{ base, index });
+        reader.kind.call.after = try self.callDrops(mark);
+        return reader;
     }
 
     /// A non-empty scalar list is a value block: start with an empty owned
@@ -2463,6 +2600,8 @@ const Lowerer = struct {
     }
 
     fn lowerCall(self: *Lowerer, span: Span, callee: *const ast.Expr, args: []const ast.Expr) LowerError!Expr {
+        const mark = self.call_temps.items.len;
+        defer self.call_temps.shrinkRetainingCapacity(mark);
         var symbol: ?[]const u8 = null;
         var sig: ?Sig = null;
         if (callee.kind == .ident) {
@@ -2506,6 +2645,7 @@ const Lowerer = struct {
             // refuse, as C leaves it for `cc` (codegen's `want.pointer`).
             if (param_ty) |pt| if (param_mode != .exclusive) {
                 lowered_args[i] = try self.convertTo(lowered_args[i], pt, param_mode);
+                if (param_mode == .shared and pt == .list) try self.borrowListTemp(a, &lowered_args[i]);
             };
             modes[i] = .{ .param = param_mode, .written = written };
         }
@@ -2518,7 +2658,7 @@ const Lowerer = struct {
             try self.box(try self.lowerExpr(callee));
 
         const ret_ownership: Ownership = if (sig) |s| s.ret_ownership else .owned;
-        return .{
+        var result: Expr = .{
             .ty = if (sig) |s| s.ret else types.t_unknown,
             .span = span,
             .own = ret_ownership,
@@ -2528,8 +2668,54 @@ const Lowerer = struct {
                 .args = lowered_args,
                 .modes = modes,
                 .ret_ownership = ret_ownership,
+                .after = try self.callDrops(mark),
             } },
         };
+        if (self.facts) |facts| {
+            if (facts.replacement(@intFromPtr(args.ptr))) |proof| try self.captureReplacements(&result, proof);
+        }
+        return result;
+    }
+
+    fn replacementPlace(arg: *const Expr) *const Expr {
+        if (arg.kind == .unary) switch (arg.kind.unary.op) {
+            .ref_shared, .ref_exclusive => return arg.kind.unary.operand,
+            else => {},
+        };
+        return arg;
+    }
+
+    fn captureReplacements(self: *Lowerer, result: *Expr, proof: dropfacts.Replacement) LowerError!void {
+        const ids = proof.owners;
+        const call = &result.kind.call;
+        if (self.identity_failed or call.symbol == null or call.after.len != 0 or ids.len != call.args.len) return;
+        for (call.args, call.modes, ids) |*source, mode, id| {
+            const arg = replacementPlace(source);
+            if (mode.param != .exclusive or arg.kind != .ref) return;
+            const b = self.bindings.items[arg.kind.ref];
+            if (b.bc_id != id or b.is_param or !b.droppable or !b.has_initializer or b.ownership != .owned) return;
+            switch (arg.ty) {
+                .string => {},
+                .list => |elem| if (!scalarListElement(elem.*)) return,
+                else => return,
+            }
+        }
+        const before = try self.arena.alloc(Stmt, ids.len);
+        const after = try self.arena.alloc(Stmt, ids.len);
+        for (call.args, 0..) |*source, i| {
+            const arg = replacementPlace(source);
+            const slot = try self.branchScratch(arg);
+            before[i] = .{ .span = arg.span, .kind = .{ .let = .{ .slot = slot, .value = arg.* } } };
+            const old: Expr = .{ .ty = arg.ty, .span = arg.span, .own = .owned, .kind = .{ .ref = slot } };
+            const free = if (proof.conditional)
+                try self.runtimeCall(if (arg.ty == .string) .string_free_replaced else .slice_free_replaced, arg.span, &.{ old, arg.* })
+            else
+                try self.runtimeCall(if (arg.ty == .string) .string_free else .slice_free, arg.span, &.{old});
+            after[ids.len - 1 - i] = .{ .span = arg.span, .kind = .{ .expr = free } };
+        }
+        call.before = before;
+        call.after = after;
+        self.drop_inserted = true;
     }
 
     /// THE CONVERSION FUNNEL, the IR twin of `codegen.emitConversion`.
@@ -2824,7 +3010,7 @@ const Lowerer = struct {
             }
             for (e.variants, 0..) |v, i| {
                 if (std.mem.eql(u8, v, variant)) {
-                    return .{ .enum_name = e.name, .value = @intCast(i) };
+                    return .{ .enum_name = e.name, .value = ast.enumVariantValue(e.explicit_values, i) };
                 }
             }
         }
@@ -2885,84 +3071,22 @@ const Lowerer = struct {
         );
     }
 
-    fn lowerIntLiteral(self: *Lowerer, span: Span, v: i64, expected: ?Ty) LowerError!Expr {
+    fn lowerIntLiteral(self: *Lowerer, span: Span, v: ast.IntegerLiteral, expected: ?Ty) LowerError!Expr {
         const ty = intLiteralTy(v, expected) orelse {
             try self.cannotLower(span, "integer literal does not fit the destination width");
             return self.lit(span, types.t_unknown, .{ .int_const = v });
         };
         return self.lit(span, ty, .{ .int_const = v });
     }
-
-    /// Fold `-N` into an `int_const` of the destination width when `expected`
-    /// is an integer slot. The operand `128` does not fit Int8, but `-128`
-    /// does, so the sign has to be applied before the range check; passing
-    /// the destination through to the operand would refuse a value that fits.
-    /// Without a destination the unary form is left alone.
-    fn lowerNegatedIntLiteral(
-        self: *Lowerer,
-        span: Span,
-        operand: *const ast.Expr,
-        expected: ?Ty,
-    ) LowerError!?Expr {
-        const dest = expected orelse return null;
-        if (!isIntegerWidth(dest)) return null;
-        const v = astIntLiteral(operand) orelse return null;
-        if (v == std.math.minInt(i64)) {
-            try self.cannotLower(span, "integer literal does not fit the destination width");
-            return self.lit(span, types.t_unknown, .{ .int_const = 0 });
-        }
-        return try self.lowerIntLiteral(span, -v, expected);
-    }
 };
-
-fn isIntegerLiteral(e: *const ast.Expr) bool {
-    return switch (e.kind) {
-        .int => true,
-        .annotated => |a| isIntegerLiteral(a.value),
-        .unary => |u| u.op == .neg and astIntLiteral(u.operand) != null,
-        else => false,
-    };
-}
-
-fn astIntLiteral(e: *const ast.Expr) ?i64 {
-    var cur = e;
-    while (true) {
-        switch (cur.kind) {
-            .int => |v| return v,
-            .annotated => |an| cur = an.value,
-            else => return null,
-        }
-    }
-}
-
-fn isIntegerWidth(ty: Ty) bool {
-    return switch (ty) {
-        .int, .int8, .int16, .int32, .uint, .uint8, .uint16, .uint32, .byte => true,
-        else => false,
-    };
-}
-
-fn intFitsWidth(v: i64, ty: Ty) bool {
-    return switch (ty) {
-        .int => true,
-        .int8 => v >= std.math.minInt(i8) and v <= std.math.maxInt(i8),
-        .int16 => v >= std.math.minInt(i16) and v <= std.math.maxInt(i16),
-        .int32 => v >= std.math.minInt(i32) and v <= std.math.maxInt(i32),
-        .uint => v >= 0,
-        .uint8, .byte => v >= 0 and v <= std.math.maxInt(u8),
-        .uint16 => v >= 0 and v <= std.math.maxInt(u16),
-        .uint32 => v >= 0 and v <= std.math.maxInt(u32),
-        else => false,
-    };
-}
 
 /// The type an untyped integer literal takes in `expected`, or null when
 /// `expected` is an integer width the value does not fit. Null is a refusal,
 /// not a cue to truncate.
-fn intLiteralTy(v: i64, expected: ?Ty) ?Ty {
-    const dest = expected orelse return types.t_int;
-    if (!isIntegerWidth(dest)) return types.t_int;
-    if (intFitsWidth(v, dest)) return dest;
+fn intLiteralTy(v: ast.IntegerLiteral, expected: ?Ty) ?Ty {
+    const want = expected orelse types.t_int;
+    const dest = if (want.integerBits() != null) want else types.t_int;
+    if (dest.fitsInteger(v)) return dest;
     return null;
 }
 
@@ -3045,18 +3169,108 @@ test "an integer literal that does not fit the destination width is refused" {
     try std.testing.expect(found);
 }
 
-test "a bare integer literal in return position stays Int" {
-    // Destination typing is let and call-arg only. `return 7` from `-> Int8`
-    // is still Int; LLVM/MLIR refuse the width mismatch rather than convert.
+test "direct integer slots: return literals take their declared widths" {
     var l = try lowerSource(
         \\pub fn f() -> Int8 {
         \\    return 7
         \\}
+        \\pub fn low() -> Int8 { return -128 }
+        \\pub fn high() -> UInt32 { return -(-4294967295) }
+        \\pub fn zero() -> Byte { return -0 }
+        \\pub fn plain() -> Int { return 7 }
     );
     defer l.deinit();
     try std.testing.expect(!l.diagnostics.hasErrors());
-    const ret = l.module.findFn("f").?.body.?[0].kind.ret.?;
-    try std.testing.expectEqual(.int, ret.ty.tag());
+    const cases = [_]struct { name: []const u8, tag: std.meta.Tag(Ty), value: i64 }{
+        .{ .name = "f", .tag = .int8, .value = 7 },
+        .{ .name = "low", .tag = .int8, .value = -128 },
+        .{ .name = "high", .tag = .uint32, .value = 4294967295 },
+        .{ .name = "zero", .tag = .byte, .value = 0 },
+        .{ .name = "plain", .tag = .int, .value = 7 },
+    };
+    for (cases) |case| {
+        const ret = l.module.findFn(case.name).?.body.?[0].kind.ret.?;
+        try std.testing.expectEqual(case.tag, ret.ty.tag());
+        try std.testing.expectEqual(case.value, ret.kind.int_const);
+    }
+}
+
+test "direct integer slots: local stores and reordered struct fields use the selected width" {
+    var l = try lowerSource(
+        \\pub struct Pair { copy small: Int8, copy octet: UInt8 }
+        \\pub fn slots() {
+        \\    var copy n: UInt16 = 0
+        \\    n = -(-65535)
+        \\    var owned p: Pair = Pair { octet: 255, small: -128 }
+        \\    p.small = -1
+        \\    p.octet = -0
+        \\}
+    );
+    defer l.deinit();
+    try std.testing.expect(!l.diagnostics.hasErrors());
+    const body = l.module.findFn("slots").?.body.?;
+    const local = body[1].kind.assign.value;
+    try std.testing.expectEqual(.uint16, local.ty.tag());
+    try std.testing.expectEqual(@as(i64, 65535), local.kind.int_const);
+    const fields = body[2].kind.let.value.?.kind.struct_lit.fields;
+    try std.testing.expectEqual(.int8, fields[0].ty.tag());
+    try std.testing.expectEqual(@as(i64, -128), fields[0].kind.int_const);
+    try std.testing.expectEqual(.uint8, fields[1].ty.tag());
+    try std.testing.expectEqual(@as(i64, 255), fields[1].kind.int_const);
+    try std.testing.expectEqual(.int8, body[3].kind.assign.value.ty.tag());
+    try std.testing.expectEqual(.uint8, body[4].kind.assign.value.ty.tag());
+}
+
+test "direct integer slots: reject out of range even when lowering an unchecked module" {
+    for ([_][]const u8{
+        "pub fn f() -> Int8 { return -129 }",
+        "pub fn f() { var copy n: Byte = 1 n = -1 }",
+        "pub struct S { copy n: Int16 } pub fn f() { let owned x: S = S { n: 32768 } }",
+        "pub struct S { copy n: UInt8 } pub fn f() { var owned x: S = S { n: 1 } x.n = 256 }",
+    }) |source| {
+        var l = try lowerSource(source);
+        defer l.deinit();
+        try std.testing.expect(l.diagnostics.hasErrors());
+        try std.testing.expectEqual(@as(usize, 1), l.diagnostics.list.items.len);
+        try std.testing.expectEqualStrings("cannot lower: integer literal does not fit the destination width", l.diagnostics.list.items[0].message);
+    }
+}
+
+test "full word literals preserve the signed minimum and both unsigned masks" {
+    var l = try lowerSource(
+        \\pub fn low() -> Int { return -9223372036854775808 }
+        \\pub fn high() -> UInt { return -(-18446744073709551615) }
+        \\pub fn left(copy mask: UInt) -> UInt { return 0xffff_ffff_ffff_ffff & mask }
+        \\pub fn right(copy mask: UInt) -> UInt { return mask & 0xffff_ffff_ffff_ffff }
+    );
+    defer l.deinit();
+    try std.testing.expect(!l.diagnostics.hasErrors());
+    const max = @as(ast.IntegerLiteral, std.math.maxInt(u64));
+    const min = @as(ast.IntegerLiteral, std.math.minInt(i64));
+    try std.testing.expectEqual(min, l.module.findFn("low").?.body.?[0].kind.ret.?.kind.int_const);
+    try std.testing.expectEqual(max, l.module.findFn("high").?.body.?[0].kind.ret.?.kind.int_const);
+    const left = l.module.findFn("left").?.body.?[0].kind.ret.?.kind.binary.left;
+    const right = l.module.findFn("right").?.body.?[0].kind.ret.?.kind.binary.right;
+    for ([_]*const Expr{ left, right }) |e| {
+        try std.testing.expectEqual(.uint, e.ty.tag());
+        try std.testing.expectEqual(max, e.kind.int_const);
+    }
+}
+
+test "direct integer slots: preserve a nonliteral value's existing type" {
+    // The type checker refuses this program. HIR must not invent a cast
+    // when inspected independently of the checker.
+    var l = try lowerSource(
+        \\pub fn f(copy value: Int) -> Int8 {
+        \\    var copy x: Int8 = 0
+        \\    x = value
+        \\    return value
+        \\}
+    );
+    defer l.deinit();
+    const body = l.module.findFn("f").?.body.?;
+    try std.testing.expectEqual(.int, body[1].kind.assign.value.ty.tag());
+    try std.testing.expectEqual(.int, body[2].kind.ret.?.ty.tag());
 }
 
 test "Ok/Err lower to result_ctor typed by the declared Result, and patterns bind the payload" {

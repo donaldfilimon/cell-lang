@@ -1,0 +1,6 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: depends on itself
+// Constants may use each other in any order, but not in a circle.
+const A: Int = B + 1
+const B: Int = A + 1
+pub fn main() { }

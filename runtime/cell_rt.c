@@ -129,6 +129,14 @@ void cell_slice_free(cell_slice_t *s) {
     *s = cell_slice_empty();
 }
 
+void cell_string_free_replaced(cell_string_t *saved, const cell_string_t *current) {
+    if (saved->ptr != current->ptr) cell_string_free(saved);
+}
+
+void cell_slice_free_replaced(cell_slice_t *saved, const cell_slice_t *current) {
+    if (saved->ptr != current->ptr) cell_slice_free(saved);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Arena                                                                     */
 /* ------------------------------------------------------------------------ */
@@ -558,13 +566,17 @@ uint64_t cell_bits_shr(uint64_t value, uint64_t count, uint32_t width, bool is_s
 }
 
 /* ------------------------------------------------------------------------ */
-/* Checked integer division                                                  */
+/* Checked integer arithmetic                                                */
 /* ------------------------------------------------------------------------ */
 
-static uint64_t cell_div_mask(uint64_t right, uint32_t width) {
+static uint64_t cell_int_mask(uint32_t width) {
     if (width != 8 && width != 16 && width != 32 && width != 64)
-        cell_panic(cell_str_from_cstr("integer division: invalid width"));
-    const uint64_t mask = width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - UINT64_C(1);
+        cell_panic(cell_str_from_cstr("integer arithmetic: invalid width"));
+    return width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - UINT64_C(1);
+}
+
+static uint64_t cell_div_mask(uint64_t right, uint32_t width) {
+    const uint64_t mask = cell_int_mask(width);
     if ((right & mask) == 0)
         cell_panic(cell_str_from_cstr("integer division by zero"));
     return mask;
@@ -599,4 +611,63 @@ uint64_t cell_int_rem(uint64_t left, uint64_t right, uint32_t width, bool is_sig
     const bool left_negative = (left & sign) != 0;
     const uint64_t remainder = cell_negate_if(left_negative, left, mask) % cell_negate_if((right & sign) != 0, right, mask);
     return cell_negate_if(left_negative, remainder, mask);
+}
+
+/* The value a masked bit pattern has as a signed integer of this width.
+ * Flipping the sign bit and subtracting it back never overflows, and the
+ * final conversion is the two's complement one every supported compiler uses. */
+static int64_t cell_sign_extend(uint64_t value, uint32_t width) {
+    const uint64_t sign = UINT64_C(1) << (width - 1);
+    return (int64_t)(((value & cell_int_mask(width)) ^ sign) - sign);
+}
+
+uint64_t cell_int_add(uint64_t left, uint64_t right, uint32_t width, bool is_signed) {
+    const uint64_t mask = cell_int_mask(width);
+    bool overflow;
+    uint64_t bits;
+    if (is_signed) {
+        int64_t result;
+        overflow = __builtin_add_overflow(cell_sign_extend(left, width), cell_sign_extend(right, width), &result);
+        bits = (uint64_t)result & mask;
+        overflow = overflow || cell_sign_extend(bits, width) != result;
+    } else {
+        overflow = __builtin_add_overflow(left & mask, right & mask, &bits);
+        overflow = overflow || (bits & ~mask) != 0;
+    }
+    if (overflow) cell_panic(cell_str_from_cstr("integer addition: result out of range"));
+    return bits;
+}
+
+uint64_t cell_int_sub(uint64_t left, uint64_t right, uint32_t width, bool is_signed) {
+    const uint64_t mask = cell_int_mask(width);
+    bool overflow;
+    uint64_t bits;
+    if (is_signed) {
+        int64_t result;
+        overflow = __builtin_sub_overflow(cell_sign_extend(left, width), cell_sign_extend(right, width), &result);
+        bits = (uint64_t)result & mask;
+        overflow = overflow || cell_sign_extend(bits, width) != result;
+    } else {
+        overflow = __builtin_sub_overflow(left & mask, right & mask, &bits);
+        overflow = overflow || (bits & ~mask) != 0;
+    }
+    if (overflow) cell_panic(cell_str_from_cstr("integer subtraction: result out of range"));
+    return bits;
+}
+
+uint64_t cell_int_mul(uint64_t left, uint64_t right, uint32_t width, bool is_signed) {
+    const uint64_t mask = cell_int_mask(width);
+    bool overflow;
+    uint64_t bits;
+    if (is_signed) {
+        int64_t result;
+        overflow = __builtin_mul_overflow(cell_sign_extend(left, width), cell_sign_extend(right, width), &result);
+        bits = (uint64_t)result & mask;
+        overflow = overflow || cell_sign_extend(bits, width) != result;
+    } else {
+        overflow = __builtin_mul_overflow(left & mask, right & mask, &bits);
+        overflow = overflow || (bits & ~mask) != 0;
+    }
+    if (overflow) cell_panic(cell_str_from_cstr("integer multiplication: result out of range"));
+    return bits;
 }

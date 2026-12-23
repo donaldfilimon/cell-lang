@@ -1,5 +1,7 @@
 # Cell full-language completion program
 
+**Status (2026-12-23):** Open, continued by the [active plan](2026-10-08-zig-parity-selfhost.md), which supersedes its exclusions.
+
 Approved by Donald on 2026-09-08. Baseline: `584162a` on canonical `main`.
 Systems-capability scope amended 2026-09-24; current evidence lives in
 [FEATURES.md](../../FEATURES.md), not in that historical baseline.

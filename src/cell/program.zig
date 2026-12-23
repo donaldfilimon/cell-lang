@@ -12,29 +12,31 @@ pub fn compose(allocator: std.mem.Allocator, graph: *const load.Graph, table: *c
     if (graph.units.len == 0) return error.InvalidProgram;
     var result: std.ArrayList(ast.Item) = .empty;
     defer result.deinit(allocator);
-    var externs = std.StringHashMap(void).init(allocator);
-    defer externs.deinit();
-    var entry_externs = std.StringHashMap(void).init(allocator);
-    defer entry_externs.deinit();
+    var externs: std.hash_map.String(void) = .empty;
+    defer externs.deinit(allocator);
+    var entry_externs: std.hash_map.String(void) = .empty;
+    defer entry_externs.deinit(allocator);
     for (graph.units, 0..) |unit, index| {
         if (!unit.is_entry) continue;
         for (unit.module.items) |item| {
             if (item.kind == .fn_def and item.kind.fn_def.body == null) {
                 const entry = table.get(index, item.kind.fn_def.name) orelse return error.InvalidProgram;
-                try entry_externs.put(entry.canonical_name, {});
+                try entry_externs.put(allocator, entry.canonical_name, {});
             }
         }
     }
     for (graph.units, 0..) |unit, index| {
+        if (unit.is_compiler) continue;
         var cloner = Cloner{ .allocator = allocator, .graph = graph, .table = table, .writer = writer, .unit = index };
         defer cloner.locals.deinit(allocator);
         for (unit.module.items) |item| {
-            if (item.kind == .use_decl) continue;
+            // Folding has already copied each const into its uses.
+            if (item.kind == .use_decl or item.kind == .const_def) continue;
             const name = itemName(item);
             const entry = table.get(index, name) orelse return cloner.fail(item.span, "missing symbol", name);
             if (item.kind == .fn_def and item.kind.fn_def.body == null) {
                 if (externs.contains(entry.symbol)) continue;
-                try externs.put(entry.symbol, {});
+                try externs.put(allocator, entry.symbol, {});
             }
             var cloned = item;
             cloned.span = cloner.stamp(item.span);
@@ -53,9 +55,10 @@ pub fn compose(allocator: std.mem.Allocator, graph: *const load.Graph, table: *c
                     def.name = entry.canonical_name;
                     def.symbol = entry.symbol;
                     def.variants = try allocator.dupe([]const u8, e.variants);
+                    def.explicit_values = try allocator.dupe(?i64, e.explicit_values);
                     break :blk .{ .enum_def = def };
                 },
-                .use_decl => unreachable,
+                .const_def, .use_decl => unreachable,
             };
             try result.append(allocator, cloned);
         }
@@ -63,8 +66,8 @@ pub fn compose(allocator: std.mem.Allocator, graph: *const load.Graph, table: *c
     // The entire graph was checked and its ABI claims were collision-checked
     // before this pruning. Unsupported unused imported prelude declarations
     // must not force scalar-first IR backends to lower unavailable APIs.
-    var references = std.StringHashMap(void).init(allocator);
-    defer references.deinit();
+    var references: std.hash_map.String(void) = .empty;
+    defer references.deinit(allocator);
     for (result.items) |item| {
         if (item.kind == .fn_def) {
             if (item.kind.fn_def.body) |body| try referencedStatements(allocator, &references, body);
@@ -81,7 +84,7 @@ pub fn compose(allocator: std.mem.Allocator, graph: *const load.Graph, table: *c
     return .{ .path = graph.entry().path, .allocator = allocator, .items = try result.toOwnedSlice(allocator) };
 }
 
-fn referencedStatements(allocator: std.mem.Allocator, names: *std.StringHashMap(void), body: []const ast.Stmt) anyerror!void {
+fn referencedStatements(allocator: std.mem.Allocator, names: *std.hash_map.String(void), body: []const ast.Stmt) anyerror!void {
     for (body) |stmt| switch (stmt.kind) {
         .let => |decl| if (decl.value) |value| try referencedExpression(allocator, names, value),
         .expr => |value| try referencedExpression(allocator, names, value),
@@ -98,10 +101,10 @@ fn referencedStatements(allocator: std.mem.Allocator, names: *std.StringHashMap(
     };
 }
 
-fn referencedExpression(allocator: std.mem.Allocator, names: *std.StringHashMap(void), expression: ast.Expr) anyerror!void {
+fn referencedExpression(allocator: std.mem.Allocator, names: *std.hash_map.String(void), expression: ast.Expr) anyerror!void {
     switch (expression.kind) {
-        .ident => |name| try names.put(name, {}),
-        .int, .float, .string, .bool => {},
+        .ident => |name| try names.put(allocator, name, {}),
+        .int, .float, .string, .bool, .constant, .type_value => {},
         .call => |call| {
             try referencedExpression(allocator, names, call.callee.*);
             for (call.args) |arg| try referencedExpression(allocator, names, arg);
@@ -111,7 +114,7 @@ fn referencedExpression(allocator: std.mem.Allocator, names: *std.StringHashMap(
             try referencedExpression(allocator, names, binary.right.*);
         },
         .unary => |unary| try referencedExpression(allocator, names, unary.operand.*),
-        .annotated => |annotated| try referencedExpression(allocator, names, annotated.value.*),
+        inline .annotated, .comptime_expr => |annotated| try referencedExpression(allocator, names, annotated.value.*),
         .field => |field| try referencedExpression(allocator, names, field.base.*),
         .index => |index| {
             try referencedExpression(allocator, names, index.base.*);
@@ -141,7 +144,7 @@ fn itemName(item: ast.Item) []const u8 {
         .fn_def => |f| f.name,
         .struct_def => |s| s.name,
         .enum_def => |e| e.name,
-        .use_decl => unreachable,
+        .const_def, .use_decl => unreachable,
     };
 }
 
@@ -218,6 +221,7 @@ const Cloner = struct {
             .fn_def => |v| v.is_public,
             .struct_def => |v| v.is_public,
             .enum_def => |v| v.is_public,
+            .const_def => |v| v.is_public,
             .use_decl => false,
         };
         if (!public) {
@@ -228,6 +232,8 @@ const Cloner = struct {
     }
 
     fn typeName(self: *Cloner, name: []const u8) ![]const u8 {
+        // An instance names a type its own module does not import.
+        if (name[0] == ast.foreign_mark) return self.canonicalName(name[1..]);
         if (types.fromPrimitiveName(name) != null) return name;
         const entry = if (std.mem.indexOfScalar(u8, name, '.')) |dot| blk: {
             const imported = self.qualifier(name[0..dot]) orelse {
@@ -244,6 +250,22 @@ const Cloner = struct {
             unreachable;
         }
         return entry.canonical_name;
+    }
+
+    /// A constant names its enum canonically, whatever this unit imports.
+    fn constantType(self: *Cloner, name: []const u8) ![]const u8 {
+        return if (types.fromPrimitiveName(name) != null) name else self.canonicalName(name);
+    }
+
+    fn canonicalName(self: *Cloner, name: []const u8) ![]const u8 {
+        const dot = std.mem.indexOfScalar(u8, name, '.');
+        for (self.graph.units, 0..) |unit, index| {
+            const matches = if (dot) |at| !unit.is_entry and std.mem.eql(u8, unit.name, name[0..at]) else unit.is_entry;
+            if (!matches) continue;
+            if (self.table.get(index, if (dot) |at| name[at + 1 ..] else name)) |entry| return entry.canonical_name;
+        }
+        try self.refuse(name);
+        unreachable;
     }
 
     fn ty(self: *Cloner, value: ast.TypeExpr) anyerror!ast.TypeExpr {
@@ -337,6 +359,9 @@ const Cloner = struct {
             .call => |c| .{ .call = .{ .callee = try self.exprPtr(c.callee.*), .args = try self.exprs(c.args) } },
             .binary => |b| .{ .binary = .{ .op = b.op, .left = try self.exprPtr(b.left.*), .right = try self.exprPtr(b.right.*) } },
             .unary => |u| .{ .unary = .{ .op = u.op, .operand = try self.exprPtr(u.operand.*) } },
+            .type_value => |t| .{ .type_value = try self.ty(t) },
+            .comptime_expr => |c| .{ .comptime_expr = .{ .value = try self.exprPtr(c.value.*), .slot = c.slot } },
+            .constant => |c| .{ .constant = .{ .type_name = try self.constantType(c.type_name), .value = c.value } },
             .annotated => |a| .{ .annotated = .{ .ownership = a.ownership, .value = try self.exprPtr(a.value.*) } },
             .field => |f| blk: {
                 if (f.base.kind == .ident and !self.local(f.base.kind.ident)) {

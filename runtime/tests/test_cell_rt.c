@@ -499,6 +499,29 @@ static void test_owned_string(void) {
 /* Lists                                                                     */
 /* ------------------------------------------------------------------------ */
 
+static void test_guarded_release(void) {
+    cell_string_t text = cell_string_from_cstr("kept");
+    cell_string_t old_text = text;
+    cell_string_free_replaced(&old_text, &text);
+    CHECK(text.ptr && old_text.ptr == text.ptr);
+    CHECK(cell_str_eq(cell_string_as_str(&text), cell_str_from_cstr("kept")));
+    text = cell_string_from_cstr("new");
+    cell_string_free_replaced(&old_text, &text);
+    CHECK(old_text.ptr == NULL);
+    CHECK(cell_str_eq(cell_string_as_str(&text), cell_str_from_cstr("new")));
+    cell_string_free(&text);
+
+    cell_slice_t list = cell_slice_alloc(sizeof(int64_t), 2);
+    cell_slice_t old_list = list;
+    cell_slice_free_replaced(&old_list, &list);
+    CHECK(list.ptr && old_list.ptr == list.ptr);
+    list = cell_slice_empty();
+    cell_slice_free_replaced(&old_list, &list);
+    CHECK(old_list.ptr == NULL && list.ptr == NULL);
+    cell_slice_free_replaced(&old_list, &list);
+    CHECK(list.ptr == NULL);
+}
+
 static void test_slice(void) {
     cell_slice_t empty = cell_slice_empty();
     CHECK(empty.ptr == NULL);
@@ -904,6 +927,37 @@ static void test_integer_division(void) {
     }
 }
 
+typedef uint64_t (*int_op)(uint64_t, uint64_t, uint32_t, bool);
+
+static void test_integer_arithmetic(void) {
+    /* Every 8-bit pair whose exact result fits; the rest must panic. */
+    for (int is_signed = 0; is_signed < 2; ++is_signed) {
+        const int low = is_signed ? -128 : 0, high = is_signed ? 127 : 255;
+        int wrong = 0;
+        for (int a = low; a <= high; ++a) {
+            for (int b = low; b <= high; ++b) {
+                const uint64_t l = (uint64_t)(int64_t)a, r = (uint64_t)(int64_t)b;
+                if (a + b >= low && a + b <= high) wrong += cell_int_add(l, r, 8, is_signed) != (uint8_t)(a + b);
+                if (a - b >= low && a - b <= high) wrong += cell_int_sub(l, r, 8, is_signed) != (uint8_t)(a - b);
+                if (a * b >= low && a * b <= high) wrong += cell_int_mul(l, r, 8, is_signed) != (uint8_t)(a * b);
+            }
+        }
+        CHECK(wrong == 0);
+    }
+    const uint32_t widths[] = { 8, 16, 32, 64 };
+    for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); ++i) {
+        const uint32_t width = widths[i];
+        const uint64_t mask = width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - 1;
+        const uint64_t min = UINT64_C(1) << (width - 1), max = min - 1;
+        CHECK(cell_int_add(max, min, width, true) == mask);
+        CHECK(cell_int_add(min, max, width, false) == mask);
+        CHECK(cell_int_sub(UINT64_MAX, max, width, true) == min);
+        CHECK(cell_int_sub(0, max, width, true) == min + 1);
+        CHECK(cell_int_mul(min, 1, width, true) == min && cell_int_mul(max, UINT64_MAX, width, true) == min + 1);
+        CHECK(cell_int_mul(mask, 1, width, false) == mask && cell_int_sub(mask, mask, width, false) == 0);
+    }
+}
+
 #if CELL_RT_TEST_THREADS
 static void expect_division_panic(bool rem, uint64_t left, uint64_t right, uint32_t width, bool is_signed) {
     const pid_t pid = fork();
@@ -932,6 +986,41 @@ static void test_integer_division_panics(void) {
         expect_division_panic(false, UINT64_C(1) << (widths[i] - 1), UINT64_MAX, widths[i], true);
     }
     expect_division_panic(false, 1, 1, 7, false);
+}
+
+static void expect_arithmetic_panic(int_op op, uint64_t left, uint64_t right, uint32_t width, bool is_signed) {
+    const pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid < 0) return;
+    if (pid == 0) {
+        (void)freopen("/dev/null", "w", stderr);
+        (void)op(left, right, width, is_signed);
+        _Exit(111); /* A returning overflow is a failed refusal. */
+    }
+    int status = 0;
+    pid_t waited;
+    do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+    CHECK(waited == pid);
+    if (waited == pid) CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+}
+
+static void test_integer_arithmetic_panics(void) {
+    const uint32_t widths[] = { 8, 16, 32, 64 };
+    for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); ++i) {
+        const uint32_t width = widths[i];
+        const uint64_t mask = width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - 1;
+        const uint64_t min = UINT64_C(1) << (width - 1), max = min - 1;
+        expect_arithmetic_panic(cell_int_add, max, 1, width, true);
+        expect_arithmetic_panic(cell_int_add, min, UINT64_MAX, width, true);
+        expect_arithmetic_panic(cell_int_sub, min, 1, width, true);
+        expect_arithmetic_panic(cell_int_sub, 0, min, width, true);
+        expect_arithmetic_panic(cell_int_mul, min, UINT64_MAX, width, true);
+        expect_arithmetic_panic(cell_int_mul, max, 2, width, true);
+        expect_arithmetic_panic(cell_int_add, mask, 1, width, false);
+        expect_arithmetic_panic(cell_int_sub, 0, 1, width, false);
+        expect_arithmetic_panic(cell_int_mul, mask, 2, width, false);
+    }
+    expect_arithmetic_panic(cell_int_add, 1, 1, 7, true);
 }
 
 static void expect_shift_panic(bool right, uint64_t count, uint32_t width) {
@@ -970,6 +1059,10 @@ static void test_integer_division_panics(void) {
     fprintf(stderr, "cell_rt tests: division panic subprocess checks skipped (no POSIX fork)\n");
 }
 
+static void test_integer_arithmetic_panics(void) {
+    fprintf(stderr, "cell_rt tests: arithmetic panic subprocess checks skipped (no POSIX fork)\n");
+}
+
 static void test_integer_shift_panics(void) {
     fprintf(stderr, "cell_rt tests: shift panic subprocess checks skipped (no POSIX fork)\n");
 }
@@ -980,6 +1073,8 @@ int main(void) {
     test_integer_shift_panics();
     test_integer_division();
     test_integer_division_panics();
+    test_integer_arithmetic();
+    test_integer_arithmetic_panics();
     test_version();
     test_arena_alignment();
     test_arena_exhaustion();
@@ -994,6 +1089,7 @@ int main(void) {
     test_drop_glue_null_is_noop();
     test_str_views();
     test_owned_string();
+    test_guarded_release();
     test_slice();
     test_optionals();
     test_result();

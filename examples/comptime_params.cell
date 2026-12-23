@@ -1,0 +1,60 @@
+// EXPECT-OUTPUT-ESCAPED: 42\n7\n32\n73\n77\n9\n27\n12\n512\n1\n5\n6
+// A `comptime` parameter is settled while compiling, so each list of arguments
+// gets its own function and none of them exists at run time.
+pub fn print_int(copy value: Int);
+pub fn str_len(shared s: String) -> Int;
+
+enum Mode { Fast, Slow }
+struct Point { x: Int, y: Int }
+fn identity(comptime copy T: Type, owned value: T) -> T { return value }
+fn power(comptime copy n: Int, copy base: Int) -> Int {
+    if n == 0 { return 1 }
+    return base * power(comptime n - 1, base)
+}
+fn bits(comptime copy T: Type) -> Int {
+    if T == Int8 { return 8 } else if T == Bool { return 1 }
+    return 64
+}
+fn speed(comptime copy m: Mode, copy x: Int) -> Int {
+    return match m { Mode.Fast => x * 10, Mode.Slow => x }
+}
+fn first(comptime copy T: Type, comptime copy fallback: T, copy use_it: Bool, copy v: T) -> T {
+    if use_it { return v }
+    return fallback
+}
+fn main() {
+    print_int(identity(Int, 42))
+    let p = identity(Point, Point { x: 3, y: 4 })
+    print_int(p.x + p.y)
+    print_int(power(5, 2))
+    print_int(bits(Int8) + bits(Bool) + bits(Point))
+    print_int(speed(Mode.Fast, 7) + speed(Mode.Slow, 7))
+    print_int(first(Int, 9, false, 1))
+    print_int(comptime power(3, 3))
+    print_int(get(Point, Point { x: 5, y: 0 }) + get(Int, 6) + get(Bool, true))
+    print_int(double(Point, Point { x: 5, y: 0 }) * 100 + double(Int, 6))
+    // The bits of -0.0 and 0.0 differ, so these are two functions.
+    print_int(if below_zero(-0.0) { 1 } else { 0 })
+    let owned hello = identity(String, "hello")
+    let owned moved = identity(String, hello)
+    print_int(length(String, shared moved))
+    let owned numbers = identity([Int], [1, 2, 3])
+    print_int(match numbers[2] { Some(n) => n * 2, None => 0 })
+}
+
+fn below_zero(comptime copy z: Float) -> Bool { return 1.0 / z < 0.0 }
+
+// Only the branch for T is checked, so the others may use what T lacks.
+fn get(comptime copy T: Type, copy v: T) -> Int {
+    if T == Point { return v.x }
+    if T == Int { return v + 1 }
+    return 0
+}
+
+fn double(comptime copy T: Type, copy v: T) -> Int {
+    return if T == Point { v.x } else { v * 2 }
+}
+
+fn length(comptime copy T: Type, shared v: T) -> Int {
+    return if T == String { str_len(shared v) } else { 0 }
+}

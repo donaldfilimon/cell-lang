@@ -19,6 +19,7 @@ const unwrapAnnotated = cg_helpers.unwrapAnnotated;
 const isPlace = cg_helpers.isPlace;
 const resultBase = cg_helpers.resultBase;
 const listReader = cg_helpers.listReader;
+const listOptional = cg_helpers.listOptional;
 const endsInJump = cg_helpers.endsInJump;
 const blockExit = cg_helpers.blockExit;
 const collectIdents = cg_helpers.collectIdents;
@@ -199,7 +200,8 @@ pub fn emitBinary(self: *Generator, b: anytype, indent: usize) EmitError!void {
             self.temp_counter += 1;
             try out.print("({{ {s} _bits_left_{d} = ", .{ ty.text, id });
             try self.emitExpr(b.left, indent);
-            try out.print("; {s} _bits_right_{d} = ", .{ rhs.text, id });
+            const right_ty = if (bitwise) ty else rhs;
+            try out.print("; {s} _bits_right_{d} = ", .{ right_ty.text, id });
             try self.emitExpr(b.right, indent);
             try out.print("; ({s})(", .{ty.text});
             if (b.op == .shl or b.op == .shr) {
@@ -218,21 +220,19 @@ pub fn emitBinary(self: *Generator, b: anytype, indent: usize) EmitError!void {
             try out.writeAll("); })");
             return;
         },
-        .div, .rem => {
+        .add, .sub, .mul, .div, .rem => {
             const left = try self.inferExpr(b.left);
             const right = try self.inferExpr(b.right);
             const ty = if (cg_helpers.integerLiteral(b.left) and cg_helpers.integerInfo(right) != null) right else left;
-            // Division by zero and MIN / -1 are undefined in C. Only a
-            // positive literal divisor rules out both.
-            if (!cg_helpers.positiveIntegerLiteral(b.right)) if (cg_helpers.integerInfo(ty)) |info| {
+            if (cg_helpers.integerInfo(ty)) |info| if (checkedArithmetic(b.op, b.left, b.right, info.bits, info.signed)) |helper| {
                 const id = self.temp_counter;
                 self.temp_counter += 1;
-                try out.print("({{ {s} _div_left_{d} = ", .{ ty.text, id });
+                try out.print("({{ {s} _int_left_{d} = ", .{ ty.text, id });
                 try self.emitExpr(b.left, indent);
-                try out.print("; {s} _div_right_{d} = ", .{ ty.text, id });
+                try out.print("; {s} _int_right_{d} = ", .{ ty.text, id });
                 try self.emitExpr(b.right, indent);
-                try out.print("; ({s})cell_int_{s}((uint64_t)_div_left_{d}, (uint64_t)_div_right_{d}, {d}, {}); }})", .{
-                    ty.text, if (b.op == .div) "div" else "rem", id, id, info.bits, info.signed,
+                try out.print("; ({s}){s}((uint64_t)_int_left_{d}, (uint64_t)_int_right_{d}, {d}, {}); }})", .{
+                    ty.text, helper, id, id, info.bits, info.signed,
                 });
                 return;
             };
@@ -259,6 +259,26 @@ pub fn emitBinary(self: *Generator, b: anytype, indent: usize) EmitError!void {
     try self.emitExpr(b.right, indent);
 }
 
+/// The runtime helper integer arithmetic needs, or null when the C operator
+/// cannot fail: `hir.checkedArithmetic` asked of the AST. Signed overflow,
+/// division by zero and MIN / -1 are undefined in C, and narrow operands would
+/// otherwise promote to `int` and skip their own width.
+fn checkedArithmetic(op: ast.BinaryOp, left: *const ast.Expr, right: *const ast.Expr, bits: u7, signed: bool) ?[]const u8 {
+    if (op == .div or op == .rem) {
+        if (cg_helpers.positiveIntegerLiteral(right)) return null;
+        return if (op == .div) "cell_int_div" else "cell_int_rem";
+    }
+    if (left.integerLiteral()) |a| if (right.integerLiteral()) |b| {
+        if (ast.literalResultFits(op, a, b, bits, signed)) return null;
+    };
+    return switch (op) {
+        .add => "cell_int_add",
+        .sub => "cell_int_sub",
+        .mul => "cell_int_mul",
+        else => unreachable,
+    };
+}
+
 /// The expression inside an `if (...)`, `while (...)` or match-guard
 /// `(...)` the caller has already opened. Only the top-level binary loses
 /// its parentheses; its operands are still emitted by `emitExpr`.
@@ -275,10 +295,27 @@ pub fn emitExpr(self: *Generator, e: *const ast.Expr, indent: usize) EmitError!v
     const out = self.writer;
     switch (e.kind) {
         .ident => |n| try out.writeAll(n),
-        .int => |v| try out.print("{d}", .{v}),
+        .int => |v| try cg_helpers.writeInteger(out, v),
         .float => |v| try self.emitFloat(v),
         .string => |s| try self.emitStringLiteral(s),
         .bool => |b| try out.writeAll(if (b) "true" else "false"),
+        .constant => |c| switch (c.value) {
+            // The cast keeps the operand's type for whatever reads this.
+            .int => |v| {
+                try out.print("(({s})", .{(try self.namedType(c.type_name)).text});
+                try cg_helpers.writeInteger(out, v);
+                try out.writeAll(")");
+            },
+            .float => |v| {
+                try out.print("(({s})", .{(try self.namedType(c.type_name)).text});
+                try self.emitFloat(v);
+                try out.writeAll(")");
+            },
+            .bool => |v| try out.writeAll(if (v) "true" else "false"),
+            .variant => |v| try out.print("cell_{s}_{s}", .{ c.type_name, v.name }),
+        },
+        // Only an unchecked module gets here. Undeclared, so cc refuses it.
+        .comptime_expr, .type_value => try out.writeAll("cell_comptime_not_evaluated"),
         .call => |c| try self.emitCall(c, indent),
         .binary => |b| {
             try out.writeAll("(");
@@ -317,6 +354,25 @@ pub fn emitExpr(self: *Generator, e: *const ast.Expr, indent: usize) EmitError!v
 pub fn emitIndex(self: *Generator, ix: anytype, indent: usize) EmitError!void {
     const out = self.writer;
     const base_ty = try self.inferExpr(ix.base);
+    if (try freshList(self, ix.base, base_ty)) {
+        const item = try self.nextTemp();
+        const result = try self.nextTemp();
+        const mark = self.owning_temps.items.len;
+        defer self.owning_temps.shrinkRetainingCapacity(mark);
+        try out.writeAll("({\n");
+        try captureArg(self, ix.base, base_ty, .{ .name = item, .kind = .list }, indent + 1);
+        try self.writeIndent(indent + 1);
+        try out.print("{s} {s} = {s}({s}, ", .{
+            listOptional(base_ty.elem.?.text).?, result, listReader(base_ty.elem), item,
+        });
+        try self.emitArgLike(ix.index, CType.int64, indent + 1);
+        try out.writeAll(");\n");
+        try self.emitTempRelease(indent + 1, base_ty, item);
+        try self.writeIndent(indent + 1);
+        try out.print("{s};\n", .{result});
+        try self.writeIndent(indent);
+        return out.writeAll("})");
+    }
     if (base_ty.shape == .str or base_ty.shape == .string) {
         try out.writeAll("cell_str_byte_at(");
         try self.emitArgLike(ix.base, CType.str, indent);
@@ -425,8 +481,23 @@ pub fn emitUnary(self: *Generator, op: ast.UnaryOp, operand: *const ast.Expr, in
             try out.writeAll(")))");
         },
         .neg => {
-            try out.writeAll("-");
+            // Fold the full signed value before spelling the constant.
+            if (operand.integerLiteral()) |v| return cg_helpers.writeInteger(out, -v);
+            const ty = try self.inferExpr(operand);
+            if (cg_helpers.integerInfo(ty)) |info| {
+                const id = self.temp_counter;
+                self.temp_counter += 1;
+                try out.print("({{ {s} _int_right_{d} = ", .{ ty.text, id });
+                try self.emitExpr(operand, indent);
+                try out.print("; ({s})cell_int_sub(0, (uint64_t)_int_right_{d}, {d}, {}); }})", .{ ty.text, id, info.bits, info.signed });
+                return;
+            }
+            // Keep two dynamic negations separate from a C pre-decrement.
+            const inner = unwrapAnnotated(operand);
+            const nested = inner.kind == .unary and inner.kind.unary.op == .neg;
+            try out.writeAll(if (nested) "-(" else "-");
             try self.emitExpr(operand, indent);
+            if (nested) try out.writeAll(")");
         },
         .not => {
             try out.writeAll("!");
@@ -462,7 +533,57 @@ pub fn emitUnary(self: *Generator, op: ast.UnaryOp, operand: *const ast.Expr, in
     }
 }
 
-/// A call, with R11's missing release for an UNBOUND `arc` temporary.
+/// Only a fresh, owned list of scalars can be released by the borrowing
+/// expression. A shared list has the same ABI as an owned one. Check the
+/// producer's declared ownership as well as the element type. A block or
+/// match can yield an existing place, so it is never evidence of freshness.
+fn freshList(self: *Generator, arg: *const ast.Expr, want: CType) Alloc!bool {
+    if (want.shape != .slice or want.pointer) return false;
+    const elem = want.elem orelse return false;
+    if (listOptional(elem.text) == null) return false;
+    return switch (unwrapAnnotated(arg).kind) {
+        .list_lit => |items| items.len != 0,
+        .call => |c| blk: {
+            const callee = try self.resolveCallee(c.callee, c.args.len);
+            const def = callee.def orelse return false;
+            const ret = def.return_type orelse return false;
+            break :blk switch (ret) {
+                .list => true,
+                .ref => |r| r.ownership == .owned and r.inner.* == .list,
+                else => false,
+            };
+        },
+        else => false,
+    };
+}
+
+const CallArg = struct {
+    name: []const u8,
+    kind: enum { value, arc, list },
+};
+
+fn captureArg(self: *Generator, arg: *const ast.Expr, want: CType, temp: CallArg, indent: usize) EmitError!void {
+    const ty = if (temp.kind == .arc) CType.arc else want;
+    try self.writeIndent(indent);
+    try self.writeDecl(ty, temp.name);
+    try self.writer.writeAll(" = ");
+    if (temp.kind == .arc) {
+        try self.emitExpr(arg, indent);
+    } else {
+        // In particular a list literal needs the declared element type.
+        try self.emitArgLike(arg, ty, indent);
+    }
+    try self.writer.writeAll(";\n");
+    // A later argument may leave by a return or labelled loop jump.
+    if (temp.kind != .value) try self.owning_temps.append(self.arena, .{
+        .name = temp.name,
+        .ty = ty,
+        .loop_depth = self.loop_marks.items.len,
+    });
+}
+
+/// Keep unbound `arc` handles and fresh shared list arguments alive through
+/// the borrowing call. The R11 rationale below applies to the handle case.
 ///
 /// `inspect(shared fresh())` used to emit
 /// `cell_inspect(cell_string_as_str((const cell_string_t *)cell_fresh().ptr))`.
@@ -526,37 +647,38 @@ pub fn emitCallValued(self: *Generator, c: anytype, indent: usize, value_used: b
     const out = self.writer;
     const callee = try self.resolveCallee(c.callee, c.args.len);
 
-    // Pre-scan. `temps[i]` is the hoisted handle's C name, or null for
-    // an argument that is emitted in place. Only a callee with a
-    // declaration has parameter types, so only it can need one.
-    var temps: []const ?[]const u8 = &.{};
-    var hoisted = false;
-    if (callee.def) |def| {
-        const scan = try self.arena.alloc(?[]const u8, c.args.len);
-        @memset(scan, null);
-        for (c.args, 0..) |_, i| {
-            if (i >= def.params.len) continue;
-            const p = def.params[i];
-            const want = try self.lowerType(&p.ty, p.ownership);
-            if (!try self.needsArcTemp(&c.args[i], want)) continue;
-            scan[i] = try self.nextTemp();
-            hoisted = true;
+    const def = callee.def orelse return self.writeCallExpr(c, callee, &.{}, indent);
+    if (c.args.len != def.params.len) return self.writeCallExpr(c, callee, &.{}, indent);
+    if (self.checker) |checker| {
+        if (checker.dropFacts().replacement(@intFromPtr(c.args.ptr))) |proof| {
+            if (try emitReplacementCall(self, c, callee, proof, indent)) return;
         }
-        temps = scan;
+    }
+    const temps = try self.arena.alloc(CallArg, c.args.len);
+    var hoisted = false;
+    for (c.args, def.params, temps) |*arg, p, *temp| {
+        const want = try self.lowerType(&p.ty, p.ownership);
+        temp.* = .{ .name = "", .kind = .value };
+        if (try self.needsArcTemp(arg, want)) {
+            temp.kind = .arc;
+        } else if (p.ownership == .shared and try freshList(self, arg, want)) {
+            temp.kind = .list;
+        } else continue;
+        hoisted = true;
     }
 
     if (!hoisted) return try self.writeCallExpr(c, callee, &.{}, indent);
 
-    const def = callee.def.?;
     const ret = if (def.return_type) |rt| try self.lowerType(&rt, .owned) else CType.void_type;
 
+    // Capturing only the owners would move their effects ahead of earlier
+    // arguments and visit their bindings out of borrow-checker order.
+    const mark = self.owning_temps.items.len;
+    defer self.owning_temps.shrinkRetainingCapacity(mark);
     try out.writeAll("({\n");
-    for (c.args, 0..) |_, i| {
-        const name = temps[i] orelse continue;
-        try self.writeIndent(indent + 1);
-        try out.print("cell_arc_t {s} = ", .{name});
-        try self.emitExpr(&c.args[i], indent + 1);
-        try out.writeAll(";\n");
+    for (c.args, def.params, temps) |*arg, p, *temp| {
+        temp.name = try self.nextTemp();
+        try captureArg(self, arg, try self.lowerType(&p.ty, p.ownership), temp.*, indent + 1);
     }
 
     // A void call, and a call whose value is discarded, both leave the
@@ -575,12 +697,11 @@ pub fn emitCallValued(self: *Generator, c: anytype, indent: usize, value_used: b
     try out.writeAll(";\n");
 
     // Reverse hoist order, matching `pendingDrops`.
-    var i = c.args.len;
-    while (i > 0) {
+    var i = self.owning_temps.items.len;
+    while (i > mark) {
         i -= 1;
-        const name = temps[i] orelse continue;
-        try self.writeIndent(indent + 1);
-        try out.print("cell_arc_drop({s});\n", .{name});
+        const temp = self.owning_temps.items[i];
+        try self.emitTempRelease(indent + 1, temp.ty, temp.name);
     }
     if (result) |name| {
         try self.writeIndent(indent + 1);
@@ -590,14 +711,63 @@ pub fn emitCallValued(self: *Generator, c: anytype, indent: usize, value_used: b
     try out.writeAll("})");
 }
 
+/// Preserve old headers in the owning caller. The original addresses must
+/// still reach the setter. Never pass a scratch address or free the new value.
+fn emitReplacementCall(self: *Generator, c: anytype, callee: Callee, proof: @import("../dropfacts.zig").Replacement, indent: usize) EmitError!bool {
+    const owners = proof.owners;
+    if (owners.len != c.args.len) return false;
+    const saved = try self.arena.alloc(cg_model.Local, owners.len);
+    for (c.args, owners, saved) |*arg, id, *old| {
+        const place = cg_helpers.borrowOperand(arg) orelse unwrapAnnotated(arg);
+        if (place.kind != .ident) return false;
+        var i = self.locals.items.len;
+        while (i != 0) {
+            i -= 1;
+            const local = self.locals.items[i];
+            if (!std.mem.eql(u8, local.name, place.kind.ident)) continue;
+            if (local.id != id or !local.droppable or local.ownership != .owned or local.ty.pointer) return false;
+            if (local.ty.shape != .string and local.ty.shape != .slice) return false;
+            old.* = local;
+            break;
+        } else return false;
+    }
+    const out = self.writer;
+    try out.writeAll("({\n");
+    const temps = try self.arena.alloc([]const u8, saved.len);
+    for (saved, temps) |old, *name| {
+        const temp = try self.nextTemp();
+        try self.writeIndent(indent + 1);
+        try self.writeDecl(old.ty, temp);
+        try out.print(" = {s};\n", .{old.name});
+        name.* = temp;
+    }
+    try self.writeIndent(indent + 1);
+    try self.writeCallExpr(c, callee, &.{}, indent + 1);
+    try out.writeAll(";\n");
+    var i = saved.len;
+    while (i != 0) {
+        i -= 1;
+        if (proof.conditional) {
+            try self.writeIndent(indent + 1);
+            const kind = if (saved[i].ty.shape == .string) "string" else "slice";
+            try out.print("cell_{s}_free_replaced(&{s}, &{s});\n", .{ kind, temps[i], saved[i].name });
+        } else {
+            try self.emitTempRelease(indent + 1, saved[i].ty, temps[i]);
+        }
+    }
+    try self.writeIndent(indent);
+    try out.writeAll("})");
+    return true;
+}
+
 /// The call itself. `temps` may be empty, in which case this emits what
-/// `emitCall` always emitted, byte for byte; otherwise a non-null entry
-/// replaces that argument's handle with the hoisted temporary's name.
+/// `emitCall` always emitted, byte for byte. Otherwise the arguments have
+/// already been evaluated and only the ARC handles need a view conversion.
 pub fn writeCallExpr(
     self: *Generator,
     c: anytype,
     callee: Callee,
-    temps: []const ?[]const u8,
+    temps: []const CallArg,
     indent: usize,
 ) EmitError!void {
     const out = self.writer;
@@ -613,16 +783,27 @@ pub fn writeCallExpr(
         if (callee.def) |def| {
             if (i < def.params.len) {
                 const p = def.params[i];
-                const want = try self.lowerType(&p.ty, p.ownership);
                 if (i < temps.len) {
-                    if (temps[i]) |name| {
-                        const emitted = try self.emitUnbox(arg, name, want, indent);
+                    if (temps[i].kind == .arc) {
+                        const want = try self.lowerType(&p.ty, p.ownership);
+                        const emitted = try self.emitUnbox(arg, temps[i].name, want, indent);
                         // `needsArcTemp` already required `unboxable`.
-                        std.debug.assert(emitted);
-                        continue;
+                        std.lang.assert(emitted);
+                    } else {
+                        try out.writeAll(temps[i].name);
+                    }
+                    continue;
+                }
+                // R15: an explicit exclusive keyword wins over an inner
+                // `&`. Using the sigil's view here loses the original
+                // String or list address even when no cleanup is inserted.
+                var operand: *const ast.Expr = arg;
+                if (p.ownership == .exclusive and arg.kind == .annotated and arg.kind.annotated.ownership == .exclusive) {
+                    if (cg_helpers.borrowOperand(arg)) |place| {
+                        if (place.kind == .ident) operand = place;
                     }
                 }
-                try self.emitArgLike(arg, want, indent);
+                try self.emitArgLike(operand, try self.lowerType(&p.ty, p.ownership), indent);
                 continue;
             }
         }
@@ -744,8 +925,14 @@ pub fn emitListLit(
 /// A float literal always carries a decimal point, so the emitted C is a
 /// double constant rather than an int that happens to convert.
 pub fn emitFloat(self: *Generator, v: f64) EmitError!void {
+    // C has no literal for these; a compile-time result can be one.
+    if (std.math.isNan(v)) return self.writer.writeAll("__builtin_nan(\"\")");
+    if (std.math.isInf(v)) return self.writer.writeAll(if (v < 0) "(-__builtin_inf())" else "__builtin_inf()");
+    // Shortest digits that read back as `v`. A value too long for plain
+    // decimal takes an exponent; this once fell back to "0", so 1e70 was 0.
     var buf: [64]u8 = undefined;
-    const text = std.fmt.bufPrint(&buf, "{d}", .{v}) catch "0";
+    const text = std.fmt.bufPrint(&buf, "{d}", .{v}) catch
+        std.fmt.bufPrint(&buf, "{e}", .{v}) catch unreachable;
     try self.writer.writeAll(text);
     for (text) |ch| {
         if (ch == '.' or ch == 'e' or ch == 'E' or ch == 'n' or ch == 'i') return;

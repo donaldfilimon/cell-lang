@@ -268,14 +268,14 @@ pub const Checker = struct {
     arena: std.heap.ArenaAllocator,
     diagnostics: diag.Bag,
 
-    fns: std.StringHashMapUnmanaged(ast.FnDef) = .empty,
-    structs: std.StringHashMapUnmanaged(ast.StructDef) = .empty,
+    fns: std.hash_map.String(ast.FnDef) = .empty,
+    structs: std.hash_map.String(ast.StructDef) = .empty,
     /// Enum definitions, needed for one thing only: `Quadrant.First` parses as
     /// a `field` whose base is an `ident` that is NOT a binding, so `placeOf`
     /// returns null for it. R10's classifier has to tell that qualified
     /// constant apart from `fresh().len`, a field of a temporary whose
     /// ownership it genuinely cannot resolve.
-    enums: std.StringHashMapUnmanaged(ast.EnumDef) = .empty,
+    enums: std.hash_map.String(ast.EnumDef) = .empty,
 
     bindings: std.ArrayList(Binding) = .empty,
     /// Marks into `bindings` and `block_loans`, one per open scope.
@@ -310,7 +310,7 @@ pub const Checker = struct {
     /// rather than a leak between functions: `next_binding_id` is also
     /// never reset, so ids are unique for the lifetime of one `Checker`,
     /// and a query by id can never cross a function boundary by accident.
-    moved: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    moved: std.hash_map.Auto(u32, void) = .empty,
     /// The same moves as `moved`, WITH the field path each one took, and
     /// append-only for the same reason. `moved` answers "was anything under
     /// this binding moved", which is everything a scalar, a buffer or a
@@ -352,6 +352,9 @@ pub const Checker = struct {
     /// anywhere in that body (`moved_paths` is append-only, so "anywhere in
     /// the body" is a range). `while` is the only back edge Cell has.
     assign_liveness: std.ArrayList(AssignLiveness) = .empty,
+    /// Keyed by the address of the nonempty argument slice, which survives
+    /// copying the call node. Only populated by recordReplacementCall.
+    replacement_calls: std.hash_map.Auto(usize, dropfacts.Replacement) = .empty,
     /// The FIELD-store twin of `assign_liveness` (2026-09-21): one entry per
     /// accepted store `r.f = ...` (any depth of `.field`, no deref, index or
     /// call in the chain) whose root binding is `owned` and whose target
@@ -411,7 +414,7 @@ pub const Checker = struct {
     /// Every binding declared outside a `while` and moved inside it. Permanent,
     /// like `moved`, and safe to keep across functions for the same reason.
     /// See `exit_liveness`.
-    loop_moved: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    loop_moved: std.hash_map.Auto(u32, void) = .empty,
     /// Every binding's name, keyed by id, permanent for the checker's whole
     /// life -- unlike `bindings`, which is truncated when its scope pops,
     /// so it cannot answer this once a function has finished checking.
@@ -421,7 +424,7 @@ pub const Checker = struct {
     /// its name for id N still matches what N was declared under here,
     /// turning a silent numbering drift between the two files into a loud
     /// crash instead of a wrong free. See codegen.zig's module doc comment.
-    names: std.AutoHashMapUnmanaged(u32, []const u8) = .empty,
+    names: std.hash_map.Auto(u32, []const u8) = .empty,
     /// Set while checking a function whose return type is a `shared` or
     /// `exclusive` borrow (R8). Cell has no lifetime parameters, so such a
     /// return is always an error. Bodyless declarations report at the
@@ -545,6 +548,7 @@ pub const Checker = struct {
     pub const msg = bk_scope.msg;
     pub const checkModule = bk_scope.checkModule;
     pub const checkFn = bk_scope.checkFn;
+    pub const checkForced = bk_scope.checkForced;
     pub const pushScope = bk_scope.pushScope;
     pub const popScope = bk_scope.popScope;
     pub const declare = bk_scope.declare;
@@ -603,6 +607,13 @@ const drop_facts_vtable: dropfacts.DropFacts.VTable = .{
         fn read(context: *const anyopaque, name_ptr: [*]const u8) bool {
             const checker: *const Checker = @ptrCast(@alignCast(context));
             return checker.assignReleasesOldValue(name_ptr);
+        }
+    }.read,
+    .replacement = struct {
+        fn read(context: *const anyopaque, key: usize) ?dropfacts.Replacement {
+            const checker: *const Checker = @ptrCast(@alignCast(context));
+            if (checker.hasErrors()) return null;
+            return checker.replacement_calls.get(key);
         }
     }.read,
     .skip_break = struct {

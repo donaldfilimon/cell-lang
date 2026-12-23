@@ -1,5 +1,7 @@
 # Cell completion execution ledger
 
+**Status (2026-12-23):** Historical log. Work after 2026-10-08 is recorded in the [active plan](2026-10-08-zig-parity-selfhost.md).
+
 Plan: `2026-09-08-full-language-completion.md`
 Baseline: `584162a`; user approved implementation 2026-09-08.
 

@@ -1302,11 +1302,20 @@ shapes keep the old behaviour and stay disclosed leaks: a store through an
 `exclusive` root, a record, `T?` or `Result` field, and a store after a loop
 has moved the root.
 
-**OPEN, pinned at 2000: an unbound owned list temporary in a `shared`
-position** (`368266a`). `bytes_len(make())` and `bytes_at(make(), 0)` each
-build a heap list that C never frees (the fixture measures C); this is the list case
-of "nothing drops a call temporary". `examples/leaks/unbound_list_temp.cell`
-(1000 calls, two lists each) pins it, so closing it makes the number drop.
+**Closed for direct calls and scalar list literals on 2026-12-19.**
+In `examples/leaks/unbound_list_temp.cell` the calls `bytes_len(make())`
+and `bytes_at(make(), 0)` borrow an owned list until the reader returns.
+At `ad5984d` C, LLVM and MLIR each left 2000 allocations live across
+1000 iterations. Each now frees all 2000 and still prints 501500.
+
+The caller saves the temporary while evaluating that argument. It releases
+the buffer after saving the reader's result, or before an early exit in a
+later argument. Indexing uses the same lifetime. C tracks the owners with
+its temporary scrutinees. HIR gives the capture a scratch slot outside
+ordinary lexical drops and records the cleanup on the call. Named places
+keep their own lifetime. An owned argument transfers its value to the
+callee. This rule does not cover a branch or block that may yield an
+existing place, or a list whose elements need their own drop glue.
 
 **Before shared HIR cleanup, the IR backends inserted no releases (measured
 2026-09-17).** Both
@@ -1427,11 +1436,60 @@ was released: `ir_string_conversion` measured 9000 live allocations over
 1000 calls. Terminal scalar-return cleanup reduced that pin to 1000.
 The scope-end field walk then released the record-owned field, and the
 pin is 0. C was already zero.
-`examples/owned_string.cell` with its host remains C 0 and LLVM/MLIR 8,
-while `ir_owned_string` now pins zero. A separate C and IR defect persists:
-a write through an `exclusive String` borrow overwrites the old buffer
-without releasing it. The narrow cleanup slices above do not address that
-write-through path.
+In `examples/owned_string.cell` the final `print_int` call previously
+prevented HIR from inserting any of the caller's releases. At `ad5984d`
+LLVM and MLIR freed only the host's allocation. Direct call statements
+returning a scalar or unit now preserve the ordinary exit cleanup and
+String replacement releases. The caller still skips moved values.
+All three backends print 44 and free all nine allocations.
+
+**Whole-buffer replacement through an exclusive borrow.** Section 7 of
+`cell_rt.h` permits mutation and forbids the callee from freeing its borrow.
+For a proven replacement, the caller saves the old headers, passes the
+original addresses and releases the saved buffers after the call. The
+ordinary scope drops still release the new values. Comparing pointers after
+an unknown call cannot establish this fact because `realloc` can already
+have released the old buffer.
+
+Borrow checking records this fact for a standalone call with a visible unit
+body whose paths make at most one whole assignment per exclusive parameter.
+Each parameter must have a possible assignment. The checker follows blocks
+of `if` and `else`, ignoring returning paths when it merges possible prior
+writes. Guards may combine scalar literals and direct shared `str_len` or
+`bytes_len` queries. The only permitted exits are bare returns.
+Each right-hand side must be a fresh String or scalar list literal, or a
+zero-argument call returning the corresponding owned type. Each argument
+must name a distinct mutable, explicitly typed owned local in the same block,
+initialized the same way. Only a previously proven setter can have used that
+local since initialization. This excludes forwarded borrows, aliases, moves,
+fields, opaque predicates and in-place mutation from this proof.
+
+For conditional setters the caller compares the saved and current data
+pointers separately for each owner. The original allocation must still be
+live by the proof above. A different pointer therefore means the old storage
+can be freed, including when the new header is empty. An unchanged pointer
+leaves the original buffer for its ordinary cleanup. A null saved pointer
+needs no release. This comparison never runs after unproven calls.
+
+The direct argument may be a bare name or use `exclusive`, `&mut`, `&var`,
+`&exclusive` or `exclusive &`. R15 determines the effective mode. Saving the
+header peels one sigil to reach the owner while the setter still receives its
+address. The empty list `[]` writes a null header, so it also replaces a
+previous allocation. Repeated clear and fill operations remain eligible.
+
+At `1d7e388` the original String and list in `examples/exclusive_aggregates.cell`
+leaked. C, LLVM and MLIR now print 7320 with four allocations and four frees.
+`examples/exclusive_replace.cell` prints 135 with six allocations and six
+frees after two calls, an early return and in-place list growth.
+`examples/exclusive_empty.cell` prints 705 with five allocations and five
+frees. `examples/exclusive_spellings.cell` prints 42 with twelve allocations
+and twelve frees. All three backends agree on both programs.
+`examples/leaks/exclusive_conditional.cell` preserves one value and replaces
+another. All three backends print 104 and free all three allocations, up
+from two before guarded release. `examples/exclusive_guarded.cell` clears
+only the list before returning, then takes opposite branches on subsequent
+calls. Each backend prints 4127 and frees all seven allocations, up from
+three. Gate stage 7 requires zero live allocations for both programs.
 
 **IR step (b), indexing, landed 2026-09-22 on the same terms.** An index is a
 call to the bounds-checked runtime reader C calls, and allocates nothing, so
@@ -2054,9 +2112,8 @@ scrutinee. A program exercising five of them at once runs clean under
 AddressSanitizer and UndefinedBehaviorSanitizer, and its `leaks` output
 accounts for exactly the three disclosed leaks above and nothing else. (That
 was measured when the "Still broken" table held three rows; it has been empty
-since 2026-09-16. The C leaks still open are pinned in `tools/check.sh`'s
-leaks stage, `unbound_list_temp` at 2000 among them, and the IR backends
-leak every owned String they build.) Two
+since 2026-09-16. Current leak measurements live in `tools/check.sh`.
+The `unbound_list_temp` case described above now pins zero.) Two
 value paths cannot be reached at all today for an unrelated reason:
 typecheck gives every `if`-expression the type `()`, so an if-derived value
 cannot flow into a typed parameter or an annotated binding, and the

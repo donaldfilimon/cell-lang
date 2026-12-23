@@ -12,6 +12,7 @@ pub const TokenKind = enum {
     colon,
     semicolon,
     dot,
+    dot_dot, // ..
     arrow, // ->
     fat_arrow, // =>
     question, // ?
@@ -37,6 +38,16 @@ pub const TokenKind = enum {
     amp_amp, // &&
     pipe_pipe, // ||
     bang,
+    plus_eq, // +=
+    minus_eq, // -=
+    star_eq, // *=
+    slash_eq, // /=
+    percent_eq, // %=
+    amp_eq, // &=
+    pipe_eq, // |=
+    caret_eq, // ^=
+    shl_eq, // <<=
+    shr_eq, // >>=
     // keywords
     kw_fn,
     kw_let,
@@ -88,6 +99,7 @@ pub const TokenKind = enum {
     kw_where,
     kw_type,
     kw_const,
+    kw_comptime,
     kw_static,
     kw_self,
     kw_Self,
@@ -106,6 +118,7 @@ pub const TokenKind = enum {
     int,
     float,
     string,
+    multiline_string,
     // special
     eof,
     invalid,
@@ -198,11 +211,68 @@ pub const Lexer = struct {
             self.advance();
             return self.make(.pipe_pipe, start, line, column);
         }
+        if (c == '+' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.plus_eq, start, line, column);
+        }
+        if (c == '-' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.minus_eq, start, line, column);
+        }
+        if (c == '*' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.star_eq, start, line, column);
+        }
+        if (c == '/' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.slash_eq, start, line, column);
+        }
+        if (c == '%' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.percent_eq, start, line, column);
+        }
+        if (c == '&' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.amp_eq, start, line, column);
+        }
+        if (c == '|' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.pipe_eq, start, line, column);
+        }
+        if (c == '^' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.caret_eq, start, line, column);
+        }
+        if (c == '<' and self.peek(1) == '<' and self.peek(2) == '=') {
+            self.advance();
+            self.advance();
+            self.advance();
+            return self.make(.shl_eq, start, line, column);
+        }
+        if (c == '>' and self.peek(1) == '>' and self.peek(2) == '=') {
+            self.advance();
+            self.advance();
+            self.advance();
+            return self.make(.shr_eq, start, line, column);
+        }
 
         if ((c == '<' and self.peek(1) == '<') or (c == '>' and self.peek(1) == '>')) {
             self.advance();
             self.advance();
             return self.make(if (c == '<') .shl else .shr, start, line, column);
+        }
+        if (c == '.' and self.peek(1) == '.') {
+            self.advance();
+            self.advance();
+            return self.make(.dot_dot, start, line, column);
         }
 
         // single-char
@@ -239,6 +309,7 @@ pub const Lexer = struct {
         }
 
         if (c == '"') return self.lexString(start, line, column);
+        if (c == '\\' and self.peek(1) == '\\') return self.lexMultilineString(start, line, column);
         if (std.ascii.isDigit(c)) return self.lexNumber(start, line, column);
         if (isIdentStart(c)) return self.lexIdent(start, line, column);
 
@@ -268,13 +339,35 @@ pub const Lexer = struct {
         return self.make(.string, start, line, column);
     }
 
+    /// Tokenize one line of a Zig-style multiline string literal. The line
+    /// starts with `\\`, has no escapes, and runs to (but excludes) the line
+    /// terminator; the parser joins consecutive lines and inserts `\n` between
+    /// them (SPEC 2.8). A lone CR or a control byte other than newline makes
+    /// the line invalid; CRLF and EOF line endings are accepted.
+    fn lexMultilineString(self: *Lexer, start: usize, line: u32, column: u32) Token {
+        self.advance(); // first backslash
+        self.advance(); // second backslash
+        while (self.index < self.source.len) {
+            const ch = self.source[self.index];
+            if (ch == '\n') break;
+            if (ch == '\r') {
+                if (self.peek(1) == '\n') break;
+                return self.make(.invalid, start, line, column);
+            }
+            if (ch < 0x20 or ch == 0x7f) return self.make(.invalid, start, line, column);
+            self.advance();
+        }
+        return self.make(.multiline_string, start, line, column);
+    }
+
     /// Tokenize an integer or float. Hex (`0x1F`), binary (`0b1010`), octal
-    /// (`0o17`), underscore separators (`1_000`, `0xFF_FF`), and decimal
-    /// exponents (`1e9`, `1.5e-3`) are one token. A digit is required on both
-    /// sides of a decimal point, so `1.` and `.5` are not floats. Malformed
-    /// forms (trailing or adjacent underscores, a prefix with no digits,
-    /// leftover letters, hexadecimal floats) are a single `.invalid` token
-    /// rather than a number plus an identifier.
+    /// (`0o17`), underscore separators (`1_000`, `0xFF_FF`), decimal exponents
+    /// (`1e9`, `1.5e-3`), and hexadecimal floats (`0x1p1`, `0x1.8p-5`,
+    /// `0x103.70`) are one token. A digit is required on both sides of a
+    /// point, so `1.` and `.5` are not floats. Malformed forms (trailing or
+    /// adjacent underscores, a prefix with no digits, bad exponents, leftover
+    /// letters) are a single `.invalid` token rather than a number plus an
+    /// identifier.
     fn lexNumber(self: *Lexer, start: usize, line: u32, column: u32) Token {
         if (self.source[self.index] == '0' and self.index + 1 < self.source.len) {
             switch (self.source[self.index + 1]) {
@@ -324,11 +417,33 @@ pub const Lexer = struct {
         self.advance(); // x/b/o
         const digits_start = self.index;
         self.consumeNumberBody(radix);
+        const had_digits = self.index != digits_start;
+        var is_hex_float = false;
 
-        if (radix == 16 and self.looksLikeHexFloat()) {
-            self.consumeHexFloatRest();
-            self.consumeIdentContinue();
-            return self.make(.invalid, start, line, column);
+        if (radix == 16 and self.index < self.source.len and self.source[self.index] == '.' and
+            self.index + 1 < self.source.len and std.ascii.isHex(self.source[self.index + 1]))
+        {
+            is_hex_float = true;
+            self.advance();
+            self.consumeNumberBody(16);
+        }
+
+        if (radix == 16 and self.index < self.source.len and
+            (self.source[self.index] == 'p' or self.source[self.index] == 'P'))
+        {
+            is_hex_float = true;
+            self.advance();
+            if (self.index < self.source.len and
+                (self.source[self.index] == '+' or self.source[self.index] == '-'))
+            {
+                self.advance();
+            }
+            const exp_start = self.index;
+            self.consumeNumberBody(10);
+            if (self.index == exp_start) {
+                self.consumeIdentContinue();
+                return self.make(.invalid, start, line, column);
+            }
         }
 
         if (self.index < self.source.len and isIdentContinue(self.source[self.index])) {
@@ -336,35 +451,10 @@ pub const Lexer = struct {
             return self.make(.invalid, start, line, column);
         }
 
-        if (self.index == digits_start or !underscoresOk(self.source[start..self.index])) {
+        if (!had_digits or !underscoresOk(self.source[start..self.index])) {
             return self.make(.invalid, start, line, column);
         }
-        return self.make(.int, start, line, column);
-    }
-
-    fn looksLikeHexFloat(self: *const Lexer) bool {
-        if (self.index >= self.source.len) return false;
-        const c = self.source[self.index];
-        if (c == 'p' or c == 'P') return true;
-        if (c == '.' and self.index + 1 < self.source.len) {
-            const n = self.source[self.index + 1];
-            return std.ascii.isHex(n) or n == 'p' or n == 'P' or n == '_';
-        }
-        return false;
-    }
-
-    fn consumeHexFloatRest(self: *Lexer) void {
-        if (self.index < self.source.len and self.source[self.index] == '.') {
-            self.advance();
-            self.consumeNumberBody(16);
-        }
-        if (self.index < self.source.len and (self.source[self.index] == 'p' or self.source[self.index] == 'P')) {
-            self.advance();
-            if (self.index < self.source.len and (self.source[self.index] == '+' or self.source[self.index] == '-')) {
-                self.advance();
-            }
-            self.consumeNumberBody(10);
-        }
+        return self.make(if (is_hex_float) .float else .int, start, line, column);
     }
 
     fn consumeNumberBody(self: *Lexer, radix: u8) void {
@@ -428,6 +518,7 @@ pub const Lexer = struct {
             .{ "where", .kw_where },
             .{ "type", .kw_type },
             .{ "const", .kw_const },
+            .{ "comptime", .kw_comptime },
             .{ "static", .kw_static },
             .{ "self", .kw_self },
             .{ "Self", .kw_Self },
@@ -563,6 +654,45 @@ fn underscoresOk(lexeme: []const u8) bool {
         if (!isDigitInRadix(lexeme[i - 1], radix) or !isDigitInRadix(lexeme[i + 1], radix)) return false;
     }
     return true;
+}
+
+test "compound assignment operators lex as one token" {
+    const cases = [_]struct { src: []const u8, kind: TokenKind }{
+        .{ .src = "+=", .kind = .plus_eq },
+        .{ .src = "-=", .kind = .minus_eq },
+        .{ .src = "*=", .kind = .star_eq },
+        .{ .src = "/=", .kind = .slash_eq },
+        .{ .src = "%=", .kind = .percent_eq },
+        .{ .src = "&=", .kind = .amp_eq },
+        .{ .src = "|=", .kind = .pipe_eq },
+        .{ .src = "^=", .kind = .caret_eq },
+        .{ .src = "<<=", .kind = .shl_eq },
+        .{ .src = ">>=", .kind = .shr_eq },
+    };
+    for (cases) |case| {
+        var lex = Lexer.init(case.src, "t.cell");
+        var toks = try lex.tokenizeAll(std.testing.allocator);
+        defer toks.deinit(std.testing.allocator);
+        try std.testing.expectEqual(case.kind, toks.items[0].kind);
+        try std.testing.expectEqualStrings(case.src, toks.items[0].lexeme);
+    }
+}
+
+test "multiline string lines tokenize as separate no-escape tokens" {
+    const src = "\\\\alpha\n    \\\\beta\n    \\\\\n";
+    var lex = Lexer.init(src, "t.cell");
+    var toks = try lex.tokenizeAll(std.testing.allocator);
+    defer toks.deinit(std.testing.allocator);
+    try std.testing.expectEqual(TokenKind.multiline_string, toks.items[0].kind);
+    try std.testing.expectEqualStrings("\\\\alpha", toks.items[0].lexeme);
+    try std.testing.expectEqual(TokenKind.multiline_string, toks.items[1].kind);
+    try std.testing.expectEqualStrings("\\\\beta", toks.items[1].lexeme);
+    try std.testing.expectEqual(TokenKind.multiline_string, toks.items[2].kind);
+    try std.testing.expectEqualStrings("\\\\", toks.items[2].lexeme);
+
+    // A lone CR or a control byte is not part of a valid multiline line.
+    try std.testing.expectEqual(TokenKind.invalid, firstToken("\\\\a\rb").kind);
+    try std.testing.expectEqual(TokenKind.invalid, firstToken("\\\\a\x01b").kind);
 }
 
 test "lex hello" {
@@ -739,10 +869,16 @@ test "1. and .5 are not float literals" {
 }
 
 test "malformed numbers are invalid tokens not split idents" {
-    const cases = [_][]const u8{ "1_", "1__000", "0x", "0b102", "0x1p1", "0x1.0p1", "1e", "1e+", "123abc" };
+    const cases = [_][]const u8{ "1_", "1__000", "0x", "0b102", "0x1p", "0x1p+", "1e", "1e+", "123abc" };
     for (cases) |src| {
         const t = firstToken(src);
         try std.testing.expectEqual(TokenKind.invalid, t.kind);
+        try std.testing.expectEqualStrings(src, t.lexeme);
+    }
+    const hex_floats = [_][]const u8{ "0x1p1", "0x1.0p1", "0x103.70", "0x1_0p-1" };
+    for (hex_floats) |src| {
+        const t = firstToken(src);
+        try std.testing.expectEqual(TokenKind.float, t.kind);
         try std.testing.expectEqualStrings(src, t.lexeme);
     }
 }
@@ -752,6 +888,18 @@ test "unterminated string is an invalid token" {
     try std.testing.expectEqual(TokenKind.invalid, t.kind);
     try std.testing.expectEqual(@as(u32, 1), t.column);
     try std.testing.expectEqualStrings("\"hello", t.lexeme);
+}
+
+test "range token is two dots and not a field" {
+    const t = firstToken("..");
+    try std.testing.expectEqual(TokenKind.dot_dot, t.kind);
+    try std.testing.expectEqualStrings("..", t.lexeme);
+    var lex = Lexer.init("a..b", "t.cell");
+    var toks = try lex.tokenizeAll(std.testing.allocator);
+    defer toks.deinit(std.testing.allocator);
+    try std.testing.expectEqual(TokenKind.ident, toks.items[0].kind);
+    try std.testing.expectEqual(TokenKind.dot_dot, toks.items[1].kind);
+    try std.testing.expectEqual(TokenKind.ident, toks.items[2].kind);
 }
 
 test "bitwise tokens preserve logical operators borrow and comparison boundaries" {

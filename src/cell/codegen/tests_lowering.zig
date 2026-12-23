@@ -386,7 +386,7 @@ test "a call site is lowered against the callee's parameter ownership" {
     try expectContains(e.text, "cell_grow(&buf, 16);");
     try expectContains(e.text, "cell_read_only(&buf);");
     // Inside grow, buf is a pointer, so field selection uses `->`.
-    try expectContains(e.text, "int64_t new_len = (buf->len + extra);");
+    try expectContains(e.text, "int64_t new_len = (({ int64_t _int_left_0 = buf->len; int64_t _int_right_0 = extra; (int64_t)cell_int_add((uint64_t)_int_left_0, (uint64_t)_int_right_0, 64, true); }));");
     try expectContains(e.text, "buf->len = new_len;");
 }
 
@@ -570,7 +570,7 @@ test "an equality condition gets one pair of parentheses, not two" {
     try expectContains(e.text, "while (i != a) {");
     try expectContains(e.text, "if (a == 2) {");
     try expectContains(e.text, "} else if (a != b) {");
-    try expectContains(e.text, "if ((a + 1) == (b - 1)) {");
+    try expectContains(e.text, "if ((({ int64_t _int_left_1 = a; int64_t _int_right_1 = 1; (int64_t)cell_int_add((uint64_t)_int_left_1, (uint64_t)_int_right_1, 64, true); })) == (({ int64_t _int_left_2 = b; int64_t _int_right_2 = 1; (int64_t)cell_int_sub((uint64_t)_int_left_2, (uint64_t)_int_right_2, 64, true); }))) {");
     try expectContains(e.text, "if (a == 3) {");
     try expectContains(e.text, "&& (n == 5)) {");
     try expectContains(e.text, "if (n == 1) {");
@@ -830,7 +830,7 @@ test "a FIELD assignment through an exclusive borrow is unchanged" {
     // the base with `->`, and an owned local is not a pointer at all. Adding
     // a `*` to either would be a fresh miscompile rather than a fix, so both
     // are pinned by exact text.
-    try expectContains(e.text, "  b->len = (b->len + 5);");
+    try expectContains(e.text, "  b->len = (({ int64_t _int_left_0 = b->len; int64_t _int_right_0 = 5; (int64_t)cell_int_add((uint64_t)_int_left_0, (uint64_t)_int_right_0, 64, true); }));");
     try expectContains(e.text, "  b = (cell_Buffer){ .len = 2 };");
     try expectAbsent(e.text, "*b->len");
 }
@@ -1441,7 +1441,7 @@ test "a labelled jump releases an untaken owning temporary of the loop it leaves
     );
     defer e.deinit();
     const t = try fnDef(e.text, "t");
-    try expectLineBefore(t, "goto cell_brk_0;", "cell_string_free(&_cell_t0);");
+    try expectLineBefore(t, "goto cell_brk_0;", "cell_string_free(&_cell_t1);");
     try expectCompiles(e.text);
 }
 

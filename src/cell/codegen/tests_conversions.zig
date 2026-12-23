@@ -1247,7 +1247,7 @@ test "a var moved on one branch is released at the end of the other" {
     defer e.deinit();
     const f = try fnDef(e.text, "f");
     try expectOccurrences(f, "cell_string_free(&v);", 1);
-    try expectLineBefore(f, "cell_string_free(&v);", "c = (c + 1);");
+    try expectLineBefore(f, "cell_string_free(&v);", "c = (({ int64_t _int_left_0 = c; int64_t _int_right_0 = 1; (int64_t)cell_int_add((uint64_t)_int_left_0, (uint64_t)_int_right_0, 64, true); }));");
     const g = try fnDef(e.text, "g");
     try expectOccurrences(g, "cell_string_free(&v);", 1);
     try expectContains(g, "} else {\n    cell_string_free(&v);\n  }");

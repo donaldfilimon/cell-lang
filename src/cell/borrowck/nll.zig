@@ -282,7 +282,7 @@ pub fn stmtUsesName(s: *const ast.Stmt, name: []const u8) bool {
 pub fn exprUsesName(e: *const ast.Expr, name: []const u8) bool {
     return switch (e.kind) {
         .ident => |n| std.mem.eql(u8, n, name),
-        .int, .float, .string, .bool => false,
+        .int, .float, .string, .bool, .constant, .type_value => false,
         .call => |c| blk: {
             if (exprUsesName(c.callee, name)) break :blk true;
             for (c.args) |*a| {
@@ -337,7 +337,7 @@ pub fn exprUsesName(e: *const ast.Expr, name: []const u8) bool {
             }
             break :blk false;
         },
-        .annotated => |a| exprUsesName(a.value, name),
+        inline .annotated, .comptime_expr => |a| exprUsesName(a.value, name),
         .wrap => |w| if (w.operand) |o| exprUsesName(o, name) else false,
     };
 }
@@ -394,7 +394,7 @@ pub fn stmtPropagatesName(s: *const ast.Stmt, name: []const u8) bool {
 pub fn exprPropagatesName(e: *const ast.Expr, name: []const u8) bool {
     return switch (e.kind) {
         .ident => |n| std.mem.eql(u8, n, name),
-        .int, .float, .string, .bool => false,
+        .int, .float, .string, .bool, .constant, .type_value => false,
         .call => |c| blk: {
             // The CALLEE is not an argument. `e(1)` is not whitelisted.
             if (exprPropagatesName(c.callee, name)) break :blk true;
@@ -443,7 +443,7 @@ pub fn exprPropagatesName(e: *const ast.Expr, name: []const u8) bool {
             }
             break :blk false;
         },
-        .annotated => |a| exprPropagatesName(a.value, name),
+        inline .annotated, .comptime_expr => |a| exprPropagatesName(a.value, name),
         .wrap => |w| if (w.operand) |o| exprPropagatesName(o, name) else false,
     };
 }
@@ -522,7 +522,7 @@ pub fn oracleDeclCountStmts(stmts: []const ast.Stmt, name: []const u8) usize {
 
 pub fn oracleDeclCountExpr(e: *const ast.Expr, name: []const u8) usize {
     return switch (e.kind) {
-        .ident, .int, .float, .string, .bool => 0,
+        .ident, .int, .float, .string, .bool, .constant, .type_value => 0,
         .call => |c| blk: {
             var n = oracleDeclCountExpr(c.callee, name);
             for (c.args) |*a| n += oracleDeclCountExpr(a, name);
@@ -532,7 +532,7 @@ pub fn oracleDeclCountExpr(e: *const ast.Expr, name: []const u8) usize {
         .unary => |u| oracleDeclCountExpr(u.operand, name),
         .field => |f| oracleDeclCountExpr(f.base, name),
         .index => |ix| oracleDeclCountExpr(ix.base, name) + oracleDeclCountExpr(ix.index, name),
-        .annotated => |a| oracleDeclCountExpr(a.value, name),
+        inline .annotated, .comptime_expr => |a| oracleDeclCountExpr(a.value, name),
         .struct_lit => |sl| blk: {
             var n: usize = 0;
             for (sl.fields) |*f| n += oracleDeclCountExpr(&f.value, name);
@@ -620,7 +620,7 @@ pub fn oracleTaintExpr(
     changed: *bool,
 ) Error!void {
     switch (e.kind) {
-        .ident, .int, .float, .string, .bool => {},
+        .ident, .int, .float, .string, .bool, .constant, .type_value => {},
         .call => |c| {
             try oracleTaintExpr(gpa, c.callee, names, changed);
             for (c.args) |*a| try oracleTaintExpr(gpa, a, names, changed);
@@ -635,7 +635,7 @@ pub fn oracleTaintExpr(
             try oracleTaintExpr(gpa, ix.base, names, changed);
             try oracleTaintExpr(gpa, ix.index, names, changed);
         },
-        .annotated => |a| try oracleTaintExpr(gpa, a.value, names, changed),
+        inline .annotated, .comptime_expr => |a| try oracleTaintExpr(gpa, a.value, names, changed),
         .struct_lit => |sl| {
             for (sl.fields) |*f| try oracleTaintExpr(gpa, &f.value, names, changed);
         },
@@ -723,7 +723,7 @@ pub fn oracleFindExpr(
             null
         else
             e.span.start,
-        .int, .float, .string, .bool => null,
+        .int, .float, .string, .bool, .constant, .type_value => null,
         .call => |c| blk: {
             // The callee is not an argument of itself.
             if (oracleFindExpr(c.callee, names, .other, min_start, strict_from)) |x| break :blk x;
@@ -733,7 +733,7 @@ pub fn oracleFindExpr(
             break :blk null;
         },
         // The two node kinds that keep the context.
-        .annotated => |a| oracleFindExpr(a.value, names, ctx, min_start, strict_from),
+        inline .annotated, .comptime_expr => |a| oracleFindExpr(a.value, names, ctx, min_start, strict_from),
         .unary => |u| oracleFindExpr(
             u.operand,
             names,

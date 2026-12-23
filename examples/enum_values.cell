@@ -1,0 +1,26 @@
+// Explicit enum discriminants and following implicit values (SPEC 8.3).
+// EXPECT-OUTPUT: 18
+
+pub fn print_int(copy value: Int);
+
+pub enum Code {
+    Zero = 0,
+    Ten = 10,
+    Eleven,
+    Neg = -2,
+    Next,
+}
+
+pub fn tag(copy c: Code) -> Int {
+    return match c {
+        Code.Zero => 0,
+        Code.Ten => 10,
+        Code.Eleven => 11,
+        Code.Neg => -2,
+        Code.Next => -1,
+    }
+}
+
+pub fn main() {
+    print_int(tag(Code.Zero) + tag(Code.Ten) + tag(Code.Eleven) + tag(Code.Neg) + tag(Code.Next))
+}

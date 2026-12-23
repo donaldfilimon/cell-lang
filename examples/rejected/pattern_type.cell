@@ -1,0 +1,4 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: an integer pattern cannot match a value of type Float
+// A literal pattern must have the type of the value it is compared with.
+pub fn main() { let copy x = match 1.0 { 1 => 2, _ => 3 } }

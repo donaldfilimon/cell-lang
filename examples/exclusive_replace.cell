@@ -1,0 +1,41 @@
+// Call the same setter twice. Each invocation replaces both owning buffers.
+// A conditional early exit must leave a buffer readable, and pushing through
+// an exclusive reference may reallocate rather than replace a whole list.
+// EXPECT-OUTPUT: 135
+
+pub fn print_int(copy n: Int);
+pub fn str_len(shared s: String) -> Int;
+pub fn list_i64_push(exclusive xs: [Int], copy value: Int);
+
+pub fn message() -> String { return "updated" }
+pub fn numbers() -> owned [Int] { return [1] }
+
+pub fn replace_pair(exclusive s: String, exclusive xs: [Int]) {
+    xs = numbers()
+    s = message()
+}
+
+pub fn leave_short(exclusive s: String) {
+    if str_len(shared s) < 10 { return }
+    s = message()
+}
+
+pub fn grow(exclusive xs: [Int]) {
+    var copy n = 0
+    while n < 128 {
+        list_i64_push(exclusive xs, copy n)
+        n = n + 1
+    }
+}
+
+pub fn main() {
+    var owned text: String = "old"
+    var owned items: [Int] = [5, 6]
+    replace_pair(exclusive text, exclusive items)
+    replace_pair(text, items)
+    leave_short(exclusive text)
+    grow(exclusive items)
+    let copy first = match items[0] { Some(v) => v, None => 0, }
+    let copy last = match items[128] { Some(v) => v, None => 0, }
+    print_int(str_len(shared text) + first + last)
+}

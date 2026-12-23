@@ -73,7 +73,7 @@ pub fn inferredListElem(first: CType) CType {
 }
 
 pub fn optBase(ty: CType) []const u8 {
-    std.debug.assert(ty.shape == .optional);
+    std.lang.assert(ty.shape == .optional);
     return ty.text[0 .. ty.text.len - "_t".len];
 }
 
@@ -374,7 +374,7 @@ pub fn branchKey(e: *const ast.Expr) usize {
 pub fn exprUses(e: *const ast.Expr, name: []const u8) bool {
     return switch (e.kind) {
         .ident => |n| eq(n, name),
-        .int, .float, .string, .bool => false,
+        .int, .float, .string, .bool, .constant, .type_value => false,
         .call => |c| blk: {
             if (exprUses(c.callee, name)) break :blk true;
             for (c.args, 0..) |_, i| {
@@ -412,7 +412,7 @@ pub fn exprUses(e: *const ast.Expr, name: []const u8) bool {
             }
             break :blk false;
         },
-        .annotated => |a| exprUses(a.value, name),
+        inline .annotated, .comptime_expr => |a| exprUses(a.value, name),
         .wrap => |w| if (w.operand) |o| exprUses(o, name) else false,
     };
 }
@@ -431,7 +431,7 @@ pub fn collectIdents(arena: std.mem.Allocator, e: *const ast.Expr, set: *std.Arr
             try set.append(arena, n);
             added = true;
         },
-        .int, .float, .string, .bool => {},
+        .int, .float, .string, .bool, .constant, .type_value => {},
         .call => |c| {
             if (try collectIdents(arena, c.callee, set)) added = true;
             for (c.args, 0..) |_, i| if (try collectIdents(arena, &c.args[i], set)) {
@@ -474,7 +474,7 @@ pub fn collectIdents(arena: std.mem.Allocator, e: *const ast.Expr, set: *std.Arr
                 added = true;
             };
         },
-        .annotated => |a| if (try collectIdents(arena, a.value, set)) {
+        inline .annotated, .comptime_expr => |a| if (try collectIdents(arena, a.value, set)) {
             added = true;
         },
         .wrap => |w| if (w.operand) |o| {
@@ -619,17 +619,19 @@ pub fn integerInfo(ty: CType) ?struct { bits: u7, signed: bool } {
     return null;
 }
 
-/// Only literal syntax receives peer integer width; typed operands retain theirs.
+/// C parses the minus separately. Use the standard macros for signed
+/// minimum and for constants that need the entire unsigned width.
+pub fn writeInteger(out: *std.Io.Writer, value: ast.IntegerLiteral) std.Io.Writer.Error!void {
+    if (value == std.math.minInt(i64)) return out.writeAll("INT64_MIN");
+    if (value > std.math.maxInt(i64)) return out.print("UINT64_C({d})", .{value});
+    try out.print("{d}", .{value});
+}
+
 pub fn positiveIntegerLiteral(e: *const ast.Expr) bool {
     const inner = unwrapAnnotated(e);
     return inner.kind == .int and inner.kind.int > 0;
 }
 
 pub fn integerLiteral(e: *const ast.Expr) bool {
-    const inner = unwrapAnnotated(e);
-    return switch (inner.kind) {
-        .int => true,
-        .unary => |u| u.op == .neg and unwrapAnnotated(u.operand).kind == .int,
-        else => false,
-    };
+    return e.integerLiteral() != null;
 }

@@ -1,0 +1,20 @@
+// The first invocation returns before assigning. The second replaces the
+// buffer. A caller cannot unconditionally release the old value here.
+// EXPECT-OUTPUT: 104
+
+pub fn print_int(copy n: Int);
+pub fn str_len(shared s: String) -> Int;
+pub fn replacement() -> String { return "done" }
+
+pub fn shorten(exclusive s: String) {
+    if str_len(shared s) < 10 { return }
+    s = replacement()
+}
+
+pub fn main() {
+    var owned keep: String = "a"
+    var owned change: String = "long message"
+    shorten(exclusive keep)
+    shorten(exclusive change)
+    print_int(str_len(shared keep) * 100 + str_len(shared change))
+}

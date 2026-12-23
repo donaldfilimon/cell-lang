@@ -1,5 +1,7 @@
 # Reject unsafe aliases entering owning struct fields
 
+**Status (2026-12-23):** Landed 2026-09-08 (`6b6a8ee`, `71e51c2`).
+
 Milestone 2 safety slice. This closes struct-field alias creation; list-element
 type propagation and complete aggregate transfers/destruction are separate work.
 

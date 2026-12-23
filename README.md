@@ -39,7 +39,7 @@ cell-lang/
   swift/                      # Swift bridge (CellBridge.swift)
   docs/                       # language specification and ownership rules
   examples/                   # .cell samples, with checkable expectations
-  stdlib/                     # prelude declarations
+  stdlib/                     # prelude and compile-time declarations
 ```
 
 ## Ownership keywords
@@ -70,17 +70,17 @@ resolves names from `geometry.cell`. A body with no stem-mate is an error.
 
 ## Requirements
 
-- Zig master `0.18.0-dev.1708+99ab0934a` (pinned in `build.zig.zon`; migrated 2026-12-18).
+- Zig master `0.18.0-dev.1936+475c4cee8` (pinned in `build.zig.zon`; migrated 2026-12-22).
 - A C toolchain (Clang).
 - Optional: C++20 (`-Dcxx=true`, default on).
 - Optional: Swift (`swiftc`, macOS; `-Dswift=true`, default on).
 
 ## Build
 
-The canonical checkout is `~/dev/active/cell-lang`.
+The canonical checkout is `~/sources/repos/cell-lang`.
 
 ```sh
-cd ~/dev/active/cell-lang
+cd ~/sources/repos/cell-lang
 
 # zig + c + cxx, the verified configuration
 zig build -Dswift=false
@@ -202,7 +202,9 @@ from all three backends. An earlier
 version of this section said the opposite and cited a rejected
 example that no longer exists, which is the kind of claim this project's own
 status-honesty standard exists to prevent. Loops also brought their own
-ownership rule, R2.a, for a move inside a loop body. `for` is not implemented.
+ownership rule, R2.a, for a move inside a loop body. `for name in start..end`
+over `Int` ranges runs on all three backends (`examples/for_range.cell` prints
+24); there is no collection iteration.
 
 Cell has no measured performance characteristics and no ABI-stability
 guarantee. Memory-safety claims cover only the rules the checker actually

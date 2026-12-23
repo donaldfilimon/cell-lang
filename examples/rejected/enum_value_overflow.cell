@@ -1,0 +1,9 @@
+// EXPECT: currently-rejected
+// Violates: docs/SPEC.md section 8.3 (enum values are Int32).
+//
+// `B` has no written value, so it is `A` plus one, which is past Int32.
+
+pub enum Code {
+    A = 2147483647,
+    B,
+}

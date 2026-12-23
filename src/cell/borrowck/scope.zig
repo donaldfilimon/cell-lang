@@ -42,6 +42,7 @@ pub fn deinit(self: *Checker) void {
     self.moved.deinit(self.allocator);
     self.moved_paths.deinit(self.allocator);
     self.assign_liveness.deinit(self.allocator);
+    self.replacement_calls.deinit(self.allocator);
     self.field_assign_liveness.deinit(self.allocator);
     self.exit_liveness.deinit(self.allocator);
     self.skip_breaks.deinit(self.allocator);
@@ -83,10 +84,26 @@ pub fn checkModule(self: *Checker, module: *const ast.Module) Error!void {
     }
     for (module.items) |*item| {
         switch (item.kind) {
-            .fn_def => |*f| try self.checkFn(item.span, f),
+            .fn_def => |*f| {
+                const before = self.diagnostics.count(.err);
+                try self.checkFn(item.span, f);
+                if (f.instance) |instance| if (self.diagnostics.count(.err) != before) {
+                    try self.diagnostics.note(self.allocator, instance.call, try self.msg("in '{s}', first used here", .{instance.label}));
+                };
+            },
             .struct_def => |s| try self.checkStructFields(item.span, s),
             else => {},
         }
+    }
+}
+
+/// Check expressions that ran at compile time. Folding took them out of the
+/// module, and ownership rules hold there too.
+pub fn checkForced(self: *Checker, forced: []const ast.Expr) Error!void {
+    for (forced) |e| {
+        var body = [_]ast.Stmt{.{ .kind = .{ .expr = e }, .span = e.span }};
+        const f: ast.FnDef = .{ .name = "comptime", .params = &.{}, .return_type = null, .body = &body, .is_public = false };
+        try self.checkFn(e.span, &f);
     }
 }
 

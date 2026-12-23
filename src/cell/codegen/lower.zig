@@ -197,6 +197,8 @@ pub fn inferExpr(self: *Generator, e: *const ast.Expr) Alloc!CType {
         .float => return CType.float64,
         .bool => return CType.boolean,
         .string => return CType.str,
+        .constant => |c| return try self.namedType(c.type_name),
+        .comptime_expr, .type_value => return CType.unknown,
         .binary => |b| switch (b.op) {
             .eq, .ne, .lt, .le, .gt, .ge, .and_op, .or_op => return CType.boolean,
             .bit_and, .bit_or, .bit_xor => {
@@ -512,7 +514,7 @@ pub fn pushLocal(
         const declared = if (self.checker) |c| c.bindingName(id) else null;
         if (declared) |d| {
             const agrees = eq(d, name);
-            std.debug.assert(agrees); // loud in Debug and ReleaseSafe
+            std.lang.assert(agrees); // loud in Debug and ReleaseSafe
             if (!agrees) may_drop = false; // safe in ReleaseFast/Small
         } else {
             may_drop = false;
@@ -528,9 +530,14 @@ pub fn pushLocal(
 }
 
 pub fn nextTemp(self: *Generator) Alloc![]const u8 {
-    const name = try std.fmt.allocPrint(self.arena, "_cell_t{d}", .{self.temp_counter});
-    self.temp_counter += 1;
-    return name;
+    // The standalone API preserves source names. A C declarator enters
+    // scope before its initializer, so `T _cell_t0 = _cell_t0` would read
+    // the uninitialized scratch instead of the live owner.
+    while (true) {
+        const name = try std.fmt.allocPrint(self.arena, "_cell_t{d}", .{self.temp_counter});
+        self.temp_counter += 1;
+        if (self.lookupLocal(name) == null) return name;
+    }
 }
 
 pub fn writeIndent(self: *Generator, n: usize) EmitError!void {

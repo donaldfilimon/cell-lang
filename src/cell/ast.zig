@@ -71,13 +71,51 @@ pub const FieldInit = struct {
 /// The four value constructors for `T?` and `Result<T, E>` (SPEC 3.2, 3.4).
 pub const Ctor = enum { some, none, ok, err };
 
+/// One sign bit plus every u64 token magnitude. This is a compiler value,
+/// independent of the width and signedness of the emitted integer.
+pub const IntegerLiteral = i65;
+
+/// Whether `left op right` over two literals is exactly representable at
+/// `width` bits. Only `+`, `-` and `*`; every backend asks this one question.
+pub fn literalResultFits(op: BinaryOp, left: IntegerLiteral, right: IntegerLiteral, width: u7, signed: bool) bool {
+    const a: i256 = left;
+    const b: i256 = right;
+    const exact = switch (op) {
+        .add => a + b,
+        .sub => a - b,
+        .mul => a * b,
+        else => unreachable,
+    };
+    const one: i256 = 1;
+    const min: i256 = if (signed) -(one << (width - 1)) else 0;
+    const max: i256 = (one << (if (signed) width - 1 else width)) - 1;
+    return exact >= min and exact <= max;
+}
+
 pub const Expr = struct {
     kind: Kind,
     span: Span,
 
+    /// Recover just a signed literal through ownership prefixes and unary
+    /// minus. Do not evaluate arithmetic expressions or names as literals.
+    pub fn integerLiteral(self: *const Expr) ?IntegerLiteral {
+        var e = self;
+        var negative = false;
+        while (true) switch (e.kind) {
+            .int => |v| return if (negative) std.math.negate(v) catch null else v,
+            .annotated => |a| e = a.value,
+            .unary => |u| {
+                if (u.op != .neg) return null;
+                negative = !negative;
+                e = u.operand;
+            },
+            else => return null,
+        };
+    }
+
     pub const Kind = union(enum) {
         ident: []const u8,
-        int: i64,
+        int: IntegerLiteral,
         float: f64,
         string: []const u8,
         bool: bool,
@@ -100,7 +138,29 @@ pub const Expr = struct {
         /// `Some(e)`, `None`, `Ok(e)`, `Err(e)`. `operand` is null exactly
         /// for `None`.
         wrap: struct { ctor: Ctor, operand: ?*Expr },
+        /// `comptime e`. `comptime.zig` replaces the node with a `constant`
+        /// once the module checks, so no backend may meet one. `slot` is the
+        /// type its destination asked for, recorded by typecheck: a literal
+        /// inside takes its width from there, and `None` or `[]` its type.
+        comptime_expr: struct { value: *Expr, slot: ?TypeExpr = null },
+        /// A finished compile-time value. Never parsed.
+        constant: Constant,
+        /// A type passed as a compile-time argument. Never parsed; gone once
+        /// the module is folded.
+        type_value: TypeExpr,
     };
+};
+
+/// Unlike a literal, a constant already has its type and adopts no other.
+pub const Constant = struct {
+    /// A primitive's name, or an enum's canonical name.
+    type_name: []const u8,
+    value: union(enum) {
+        int: IntegerLiteral,
+        float: f64,
+        bool: bool,
+        variant: struct { name: []const u8, value: i64 },
+    },
 };
 
 /// A structured match pattern. Enum variants carry no payload in this
@@ -117,7 +177,7 @@ pub const Pattern = struct {
         binding: []const u8,
         /// `Red` or `Color.Red`
         enum_variant: struct { enum_name: ?[]const u8, variant: []const u8 },
-        int: i64,
+        int: IntegerLiteral,
         float: f64,
         string: []const u8,
         bool: bool,
@@ -154,6 +214,9 @@ pub const Stmt = struct {
             mutable: bool,
             ty: ?TypeExpr,
             value: ?Expr,
+            /// `comptime let`: names a compile-time value. `comptime.zig`
+            /// removes the statement and puts the value where it is used.
+            is_comptime: bool = false,
         },
         expr: Expr,
         return_stmt: ?Expr,
@@ -194,6 +257,7 @@ pub const Item = struct {
         fn_def: FnDef,
         struct_def: StructDef,
         enum_def: EnumDef,
+        const_def: ConstDef,
         use_decl: []const u8,
     };
 };
@@ -210,6 +274,10 @@ pub fn rootName(expr: *const Expr) ?[]const u8 {
     };
 }
 
+/// Starts a type name that is canonical (`unit.Name`, or `Name` in the entry
+/// module) and not looked up through imports. No source name can contain it.
+pub const foreign_mark = '$';
+
 pub const Linkage = enum { external, internal };
 
 pub const FnDef = struct {
@@ -221,12 +289,36 @@ pub const FnDef = struct {
     return_type: ?TypeExpr,
     body: ?[]Stmt,
     is_public: bool,
+    /// Set on a copy of a function made for one list of compile-time arguments.
+    instance: ?Instance = null,
+};
+
+pub const Instance = struct {
+    /// How a reader would write it: `max(Int, 3)`.
+    label: []const u8,
+    /// The first call that asked for it.
+    call: Span,
+};
+
+/// `const NAME: T = value` at module scope. Folding replaces `value` with its
+/// constant and every use with a copy, so a const has no symbol and no storage.
+pub const ConstDef = struct {
+    name: []const u8,
+    ownership: Ownership,
+    ty: ?TypeExpr,
+    value: Expr,
+    is_public: bool,
+    /// `value` is finished: a `constant`, or a call of the function that
+    /// builds it. Set by `comptime.zig`.
+    folded: bool = false,
 };
 
 pub const Param = struct {
     name: []const u8,
     ownership: Ownership,
     ty: TypeExpr,
+    /// Needs a compile-time argument and has no runtime form; see `generic.zig`.
+    is_comptime: bool = false,
 };
 
 pub const StructDef = struct {
@@ -246,8 +338,30 @@ pub const EnumDef = struct {
     name: []const u8,
     symbol: ?[]const u8 = null,
     variants: [][]const u8,
+    /// Explicit discriminants parallel to `variants`; null means previous + 1,
+    /// starting from 0. Empty means every variant is implicit.
+    explicit_values: []const ?i64 = &.{},
     is_public: bool,
+
+    pub fn variantValue(self: *const EnumDef, index: usize) i64 {
+        return enumVariantValue(self.explicit_values, index);
+    }
 };
+
+/// Effective integer value of the enum variant at `index`: apply explicit
+/// values in order and advance by one for each implicit variant. The result
+/// may exceed Int32; `typecheck.zig` refuses such an enum.
+pub fn enumVariantValue(explicit_values: []const ?i64, index: usize) i64 {
+    var value: i64 = 0;
+    for (0..index + 1) |i| {
+        if (i < explicit_values.len) {
+            if (explicit_values[i]) |explicit| value = explicit;
+        }
+        if (i == index) return value;
+        value += 1;
+    }
+    unreachable;
+}
 
 pub const Module = struct {
     path: []const u8,
@@ -267,6 +381,7 @@ pub const Module = struct {
                 .fn_def => |f| try writer.print("fn {s}({d} params) public={}\n", .{ f.name, f.params.len, f.is_public }),
                 .struct_def => |s| try writer.print("struct {s} ({d} fields)\n", .{ s.name, s.fields.len }),
                 .enum_def => |e| try writer.print("enum {s} ({d} variants)\n", .{ e.name, e.variants.len }),
+                .const_def => |c| try writer.print("const {s} public={}\n", .{ c.name, c.is_public }),
                 .use_decl => |u| try writer.print("use {s}\n", .{u}),
             }
         }

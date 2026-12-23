@@ -1,0 +1,22 @@
+// Hexadecimal float literals (SPEC 2.7): p exponent, fraction without p,
+// underscore separators, and exact round-to-even binary values. Each helper
+// returns 1 when the parsed f64 equals the expected value; the sum is 5.
+// EXPECT-OUTPUT: 5
+
+pub fn print_int(copy value: Int);
+
+pub fn hit(copy c: Bool) -> Int {
+    if c {
+        return 1
+    }
+    return 0
+}
+
+pub fn main() {
+    let copy a: Float = 0x1p1
+    let copy b: Float = 0x1.8p+1
+    let copy c: Float = 0x1_0p-1
+    let copy d: Float = 0x103.70
+    let copy e: Float = 0x1.8
+    print_int(hit(a == 2.0) + hit(b == 3.0) + hit(c == 8.0) + hit(d == 259.4375) + hit(e == 1.5))
+}

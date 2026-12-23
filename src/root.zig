@@ -20,6 +20,8 @@ pub const llvmemit = @import("cell/llvmemit.zig");
 pub const mlirmit = @import("cell/mlirmit.zig");
 pub const symbols = @import("cell/symbols.zig");
 pub const program = @import("cell/program.zig");
+pub const semantic = @import("cell/semantic.zig");
+pub const @"comptime" = @import("cell/comptime.zig");
 
 pub const load = load_file.load;
 pub const Loaded = load_file.Loaded;
@@ -54,34 +56,78 @@ pub fn check(
     source: ?[]const u8,
     writer: *Io.Writer,
 ) !void {
+    var snapshot = try analyze(allocator, module, source, writer);
+    snapshot.deinit();
+}
+
+/// `check`, keeping what the checkers worked out. The caller owns the result,
+/// which stays valid after `module` and `source` are gone.
+pub fn analyze(
+    allocator: std.mem.Allocator,
+    module: *ast.Module,
+    source: ?[]const u8,
+    writer: *Io.Writer,
+) !semantic.Snapshot {
     var tc = typecheck.Checker.init(allocator);
     defer tc.deinit();
     tc.diagnostics.source = source;
     try tc.checkModule(module);
 
+    const folded = try foldChecked(&tc, module, true);
+    if (folded and !tc.diagnostics.hasErrors()) try @"comptime".finish(&tc, module);
     var bc = borrowck.Checker.init(allocator, module.path, source);
     defer bc.deinit();
-    try bc.checkModule(module);
+    if (folded) {
+        try bc.checkModule(module);
+        try bc.checkForced(tc.forced.items);
+    }
 
     try tc.diagnostics.printAll(writer);
     try bc.diagnostics.printAll(writer);
     if (tc.diagnostics.hasErrors() or bc.diagnostics.hasErrors()) return error.TypeError;
+
+    var builder: semantic.Builder = .init(allocator);
+    errdefer builder.deinit();
+    try builder.addUnit(module, source, &tc, &bc);
+    return builder.finish();
+}
+
+/// Fold a module that type checks. False when the borrow checker must not run,
+/// because the module still holds expressions it cannot judge: it would only
+/// add errors that go away with the first one.
+fn foldChecked(tc: *typecheck.Checker, module: *ast.Module, sound: bool) !bool {
+    if (sound and !tc.diagnostics.hasErrors()) return @"comptime".foldModule(tc, module, .{});
+    return !try @"comptime".needsFolding(tc, module);
 }
 
 /// Check dependencies in graph order with per-unit diagnostics and direct
 /// export contexts. Imported declarations are registered in borrowck tables,
 /// never traversed as if they belonged to the importing source file.
 pub fn checkGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Writer) !void {
+    var snapshot = try analyzeGraph(allocator, graph, writer);
+    snapshot.deinit();
+}
+
+/// `checkGraph`, keeping what the checkers worked out for every unit. Unit
+/// numbers in the result are indexes into `graph.units`. The caller owns it,
+/// and it stays valid after the graph is gone.
+pub fn analyzeGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Writer) !semantic.Snapshot {
+    var builder: semantic.Builder = .init(allocator);
+    errdefer builder.deinit();
     const contexts = try allocator.alloc(typecheck.Checker, graph.units.len);
     defer allocator.free(contexts);
     var initialized: usize = 0;
     defer for (contexts[0..initialized]) |*context| context.deinit();
     var failed = false;
-    for (graph.units, 0..) |*unit, unit_index| {
-        const context = &contexts[unit_index];
+    const judged = try allocator.alloc(bool, graph.units.len);
+    defer allocator.free(judged);
+    const sound_errors = try allocator.alloc(usize, graph.units.len);
+    defer allocator.free(sound_errors);
+    for (graph.units, contexts, judged, sound_errors) |*unit, *context, *judge, *before| {
         context.* = typecheck.Checker.init(allocator);
         initialized += 1;
         context.diagnostics.source = unit.source;
+        context.is_compiler = unit.is_compiler;
         const imports = try allocator.alloc(typecheck.ModuleImport, unit.imports.len);
         defer allocator.free(imports);
         for (unit.imports, imports) |edge, *import| {
@@ -94,6 +140,22 @@ pub fn checkGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Write
             };
         }
         try context.checkModuleWithImports(&unit.module, if (unit.is_entry) null else unit.name, imports);
+        // An importer reads this unit's constants and makes instances of its
+        // templates, so a unit folds before the next one is checked, and only
+        // when everything below it is sound.
+        judge.* = try foldChecked(context, &unit.module, !failed);
+        failed = failed or !judge.* or context.diagnostics.hasErrors();
+        before.* = context.diagnostics.count(.err);
+    }
+    // Only now is the set of instances complete. An error in one belongs to
+    // the module that owns the template, which was fine by itself.
+    for (graph.units, contexts, judged, sound_errors) |*unit, *context, *judge, before| {
+        failed = failed or context.diagnostics.hasErrors();
+        if (!judge.*) continue;
+        try @"comptime".finish(context, &unit.module);
+        judge.* = context.diagnostics.count(.err) == before;
+    }
+    for (graph.units, contexts, judged, 0..) |*unit, *context, judge, unit_index| {
         var bc = borrowck.Checker.init(allocator, unit.module.path, unit.source);
         defer bc.deinit();
         // Nominal metadata may be transitively referenced by an exported
@@ -107,7 +169,7 @@ pub fn checkGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Write
                 .enum_def => |def| if (try dependency.exportedEnum(def.name)) |definition| {
                     try bc.registerImportedEnum(definition.name, definition);
                 },
-                .fn_def, .use_decl => {},
+                .fn_def, .const_def, .use_decl => {},
             };
         }
         for (unit.imports) |edge| {
@@ -133,16 +195,25 @@ pub fn checkGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Write
                         defer allocator.free(key);
                         try bc.registerImportedEnum(key, definition);
                     },
-                    .use_decl => {},
+                    .const_def, .use_decl => {},
                 }
             }
         }
-        try bc.checkModule(&unit.module);
+        for (try context.foreignTypes()) |foreign| switch (foreign.def) {
+            .structure => |def| try bc.registerImportedStruct(foreign.name, def),
+            .enumeration => |def| try bc.registerImportedEnum(foreign.name, def),
+        };
+        if (judge) {
+            try bc.checkModule(&unit.module);
+            try bc.checkForced(context.forced.items);
+        }
         try context.diagnostics.printAll(writer);
         try bc.diagnostics.printAll(writer);
         failed = failed or context.diagnostics.hasErrors() or bc.hasErrors();
+        if (!failed) try builder.addUnit(&unit.module, unit.source, context, &bc);
     }
     if (failed) return error.TypeError;
+    return builder.finish();
 }
 
 /// The code generators this compiler ships.
@@ -772,6 +843,45 @@ test "checked HIR releases a live owned String on simple fallthrough" {
     try std.testing.expectEqual(body[0].kind.let.slot, body[1].kind.expr.kind.call.args[0].kind.ref);
 }
 
+test "checked HIR call statement preserves releases after the last read and skips transfers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn read(shared text: String);
+        \\pub fn consume(owned text: String);
+        \\pub fn f(owned transferred: String) {
+        \\    let owned kept: String = "kept"
+        \\    read(shared kept)
+        \\    consume(owned transferred)
+        \\    read(shared kept)
+        \\}
+    );
+    const body = f.body.?;
+    const kept = body[0].kind.let.slot;
+    try std.testing.expectEqual(1, countTopLevelFrees(body, "cell_string_free", kept));
+    try std.testing.expectEqual(0, countTopLevelFrees(body, "cell_string_free", 0));
+    try std.testing.expect(stmtFreesSlot(body[body.len - 1], "cell_string_free", kept));
+}
+
+test "checked HIR call statement preserves replacement and record cleanup" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub struct Tag { owned name: String }
+        \\pub fn read(shared text: String);
+        \\pub fn f() {
+        \\    let owned tag: Tag = Tag { name: "kept" }
+        \\    var owned s: String = "old"
+        \\    s = "new"
+        \\    read(shared tag.name)
+        \\    read(shared s)
+        \\}
+    );
+    const body = f.body.?;
+    try std.testing.expectEqual(2, countTopLevelFrees(body, "cell_string_free", body[1].kind.let.slot));
+    try std.testing.expectEqual(1, countTopLevelFieldFrees(body, "cell_string_free", body[0].kind.let.slot, 0));
+}
+
 test "checked HIR releases scalar list owners once at simple fallthrough" {
     const source =
         \\pub fn f() {
@@ -810,6 +920,50 @@ test "checked HIR releases scalar list owners once at simple fallthrough" {
     for (f.bindings) |binding| {
         if (std.mem.startsWith(u8, binding.name, "$list")) try std.testing.expect(!binding.droppable);
     }
+}
+
+test "checked HIR temporary list borrow saves and releases only fresh scalar owners" {
+    const source =
+        \\pub fn make() -> owned [Int];
+        \\pub fn consume(owned x: [Int]);
+        \\pub fn combine(shared a: [Int], shared b: [Int]);
+        \\pub fn f(shared xs: [Int]) {
+        \\    combine(shared make(), [4])
+        \\    combine(xs, xs)
+        \\    consume(owned make())
+        \\    let copy n = make()[0]
+        \\}
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var module = try compile(a, source, "t.cell");
+    var checker = borrowck.Checker.init(a, "t.cell", source);
+    defer checker.deinit();
+    try checker.checkModule(&module);
+    try std.testing.expect(!checker.hasErrors());
+    var bag: diag.Bag = .init("t.cell", source);
+    defer bag.deinit(a);
+    const lowered = try hir.lowerChecked(a, &module, &bag, checker.dropFacts());
+    try std.testing.expect(!bag.hasErrors());
+    const f = lowered.findFn("f").?;
+    const body = f.body.?;
+    const combined = body[0].kind.expr.kind.call;
+    try std.testing.expectEqual(2, combined.after.len);
+    for (combined.args, 0..) |arg, i| {
+        const capture = arg.kind.block.stmts[0].kind.let.slot;
+        try std.testing.expect(f.bindings[capture].bc_id == null);
+        try std.testing.expect(!f.bindings[capture].droppable);
+        try std.testing.expectEqual(capture, arg.kind.block.tail.?.kind.ref);
+        const cleanup = combined.after[1 - i].kind.expr.kind.call;
+        try std.testing.expectEqualStrings("cell_slice_free", cleanup.symbol.?);
+        try std.testing.expectEqual(capture, cleanup.args[0].kind.ref);
+    }
+    try std.testing.expectEqual(0, body[1].kind.expr.kind.call.after.len);
+    try std.testing.expectEqual(0, body[2].kind.expr.kind.call.after.len);
+    const reader = body[3].kind.let.value.?.kind.call;
+    try std.testing.expectEqual(1, reader.after.len);
+    try std.testing.expectEqual(reader.args[0].kind.block.tail.?.kind.ref, reader.after[0].kind.expr.kind.call.args[0].kind.ref);
 }
 
 test "checked HIR does not release a scalar list after transferring it" {
@@ -1629,6 +1783,174 @@ fn checkedFn(a: std.mem.Allocator, source: []const u8) !hir.Fn {
     return lowered.findFn("f").?.*;
 }
 
+test "exclusive replacement preserves both addresses and drops saved headers only after each setter" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn text() -> String;
+        \\pub fn list() -> owned [Int];
+        \\pub fn literals(exclusive s: String, exclusive xs: [Int]) {
+        \\    s = "two"
+        \\    xs = [2, 3]
+        \\}
+        \\pub fn set(exclusive s: String, exclusive xs: [Int]) {
+        \\    xs = list()
+        \\    s = text()
+        \\}
+        \\pub fn f() {
+        \\    var owned a: String = "one"
+        \\    var owned b: [Int] = [1]
+        \\    set(exclusive a, exclusive b)
+        \\    set(a, b)
+        \\    literals(a, b)
+        \\}
+    );
+    const frees = [_][]const u8{ "cell_string_free", "cell_slice_free" };
+    for (f.body.?[2..5]) |stmt| {
+        const call = stmt.kind.expr.kind.call;
+        try std.testing.expectEqual(2, call.before.len);
+        try std.testing.expectEqual(2, call.after.len);
+        for (frees, 0..) |free, i| {
+            const original = f.body.?[i].kind.let.slot;
+            const save = call.before[i].kind.let;
+            try std.testing.expectEqual(original, save.value.?.kind.ref);
+            try std.testing.expectEqual(original, call.args[i].kind.ref);
+            try std.testing.expect(!f.bindings[save.slot].droppable);
+            try std.testing.expect(stmtFreesSlot(call.after[1 - i], free, save.slot));
+            try std.testing.expectEqual(0, countTopLevelFrees(f.body.?, free, save.slot));
+            try std.testing.expectEqual(1, countTopLevelFrees(f.body.?, free, original));
+        }
+    }
+}
+
+test "exclusive replacement saves the owner behind direct sigils without rewriting call operands" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn clear(exclusive xs: [Int]) { xs = [] }
+        \\pub fn fill(exclusive xs: [Int]) { xs = [1] }
+        \\pub fn f() {
+        \\    var owned xs: [Int] = []
+        \\    fill(&mut xs)
+        \\    clear(&var xs)
+        \\    fill(&exclusive xs)
+        \\    clear(exclusive &xs)
+        \\}
+    );
+    const original = f.body.?[0].kind.let.slot;
+    for (f.body.?[1..5]) |stmt| {
+        const call = stmt.kind.expr.kind.call;
+        try std.testing.expectEqual(1, call.before.len);
+        try std.testing.expectEqual(1, call.after.len);
+        const saved = call.before[0].kind.let;
+        try std.testing.expectEqual(original, saved.value.?.kind.ref);
+        try std.testing.expectEqual(original, call.args[0].kind.unary.operand.kind.ref);
+        try std.testing.expect(stmtFreesSlot(call.after[0], "cell_slice_free", saved.slot));
+    }
+}
+
+test "exclusive replacement guards each header independently after an early return" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn str_len(shared s: String) -> Int;
+        \\pub fn step(exclusive s: String, exclusive xs: [Int]) {
+        \\    if str_len(shared s) < 2 { xs = []
+        \\        return
+        \\    }
+        \\    xs = [2]
+        \\    s = "new"
+        \\}
+        \\pub fn f() {
+        \\    var owned a: String = "one"
+        \\    var owned b: [Int] = [1]
+        \\    step(&mut a, &mut b)
+        \\    step(a, b)
+        \\}
+    );
+    for (f.body.?[2..4]) |stmt| {
+        const call = stmt.kind.expr.kind.call;
+        try std.testing.expectEqual(2, call.before.len);
+        try std.testing.expectEqual(2, call.after.len);
+        for ([_][]const u8{ "cell_string_free_replaced", "cell_slice_free_replaced" }, 0..) |symbol, i| {
+            const save = call.before[i].kind.let;
+            const original = f.body.?[i].kind.let.slot;
+            const free = call.after[1 - i].kind.expr.kind.call;
+            try std.testing.expectEqualStrings(symbol, free.symbol.?);
+            try std.testing.expectEqual(original, save.value.?.kind.ref);
+            try std.testing.expectEqual(2, free.args.len);
+            try std.testing.expectEqual(save.slot, free.args[0].kind.ref);
+            try std.testing.expectEqual(original, free.args[1].kind.ref);
+            try std.testing.expect(!f.bindings[save.slot].droppable);
+        }
+    }
+}
+
+test "exclusive replacement declines a second possible write and a mutating guard" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn str_len(shared s: String) -> Int;
+        \\pub fn resize(exclusive xs: [Int]) -> Bool;
+        \\pub fn twice(exclusive s: String, exclusive xs: [Int]) {
+        \\    if str_len(shared s) < 2 { xs = [] }
+        \\    xs = [2]
+        \\    s = "new"
+        \\}
+        \\pub fn mutate(exclusive xs: [Int]) {
+        \\    if resize(exclusive xs) { return }
+        \\    xs = [1]
+        \\}
+        \\pub fn f() {
+        \\    var owned a: String = "a"
+        \\    var owned b: [Int] = [1]
+        \\    var owned c: [Int] = [2]
+        \\    twice(a, b)
+        \\    mutate(c)
+        \\}
+    );
+    for (f.body.?[3..5]) |stmt| {
+        const call = stmt.kind.expr.kind.call;
+        try std.testing.expectEqual(0, call.before.len);
+        try std.testing.expectEqual(0, call.after.len);
+    }
+}
+
+test "exclusive replacement declines forwarded borrows, opaque predicates, prior uses and multiple writes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try checkedFn(arena.allocator(),
+        \\pub fn make() -> String;
+        \\pub fn opaque(exclusive s: String);
+        \\pub fn flag() -> Bool;
+        \\pub fn early(exclusive s: String) { if flag() { return }
+        \\    s = make()
+        \\}
+        \\pub fn twice(exclusive s: String) { s = make()
+        \\    s = make()
+        \\}
+        \\pub fn reset(exclusive s: String) { s = make() }
+        \\pub fn forward(exclusive s: String) { reset(exclusive s) }
+        \\pub fn f(exclusive outside: String) {
+        \\    var owned a: String = make()
+        \\    var owned b: String = make()
+        \\    var owned c: String = make()
+        \\    var owned d: String = make()
+        \\    opaque(a)
+        \\    reset(a)
+        \\    early(b)
+        \\    twice(c)
+        \\    forward(d)
+        \\    reset(outside)
+        \\}
+    );
+    for (f.body.?[4..10]) |stmt| {
+        const call = stmt.kind.expr.kind.call;
+        try std.testing.expectEqual(0, call.before.len);
+        try std.testing.expectEqual(0, call.after.len);
+    }
+}
+
 fn stmtFreesSlot(stmt: hir.Stmt, symbol: []const u8, slot: u32) bool {
     if (stmt.kind != .expr) return false;
     const call = stmt.kind.expr;
@@ -2235,6 +2557,85 @@ test "graph checking retains canonical nominal identity through direct import al
     var composed = try program.compose(allocator, &graph, &table, &diagnostics.writer);
     try check(allocator, &composed, entry_source, &diagnostics.writer);
     try std.testing.expectEqual(@as(usize, 0), diagnostics.written().len);
+}
+
+test "a snapshot answers after its graph, sources and checkers are freed" {
+    var snapshot = blk: {
+        // Everything the snapshot was built from dies with this arena, and the
+        // testing allocator overwrites it.
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const allocator = arena.allocator();
+        const dependency_source = try allocator.dupe(u8, "pub struct Point { copy x: Int } pub enum Color { Red = 4, Blue } pub fn same(copy p: Int) -> Int { return p }");
+        const entry_source = try allocator.dupe(u8,
+            \\use geo use alias
+            \\pub struct Point { copy y: Int8 }
+            \\pub fn paint(copy a: geo.Color, copy b: alias.Color) -> [Int] { return [1] }
+            \\pub fn local(shared p: Point, shared q: geo.Point) -> [Int] { return [2] }
+            \\pub fn take(owned s: String);
+            \\pub fn main() { let owned gone: String = "a" let copy kept = 1 take(gone) }
+        );
+        var imports = [_]load_file.Import{
+            .{ .name = "geo", .unit = 0, .span = .none },
+            .{ .name = "alias", .unit = 0, .span = .none },
+        };
+        var units = [_]load_file.Unit{
+            .{ .name = "geo", .path = "geo.cell", .identity = "canonical/geo.cell", .source = dependency_source, .module = try compile(allocator, dependency_source, "geo.cell"), .imports = &.{}, .is_entry = false },
+            .{ .name = "entry", .path = "entry.cell", .identity = "canonical/entry.cell", .source = entry_source, .module = try compile(allocator, entry_source, "entry.cell"), .imports = &imports, .is_entry = true },
+        };
+        var graph: Graph = .{ .units = &units };
+        var diagnostics: Io.Writer.Allocating = .init(allocator);
+        break :blk try analyzeGraph(std.testing.allocator, &graph, &diagnostics.writer);
+    };
+    defer snapshot.deinit();
+
+    try std.testing.expectEqual(@as(usize, 2), snapshot.units.len);
+    try std.testing.expectEqualStrings("geo", snapshot.units[0].name.?);
+    try std.testing.expect(snapshot.units[1].name == null);
+    try std.testing.expectEqualStrings("entry.cell", snapshot.units[1].path);
+
+    // One declaration through two aliases; two declarations with one name.
+    const paint = snapshot.decl(snapshot.findDecl(1, "paint").?).kind.function;
+    try std.testing.expectEqual(paint.params[0].ty, paint.params[1].ty);
+    const color = snapshot.typeInfo(paint.params[0].ty).nominal;
+    try std.testing.expectEqual(snapshot.findDecl(0, "Color").?, color);
+    try std.testing.expectEqual(@as(i64, 5), snapshot.decl(color).kind.enumeration[1].value);
+    const local = snapshot.decl(snapshot.findDecl(1, "local").?).kind.function;
+    try std.testing.expect(local.params[0].ty != local.params[1].ty);
+    try std.testing.expectEqual(ast.Ownership.shared, local.params[0].ownership);
+    try std.testing.expectEqual(paint.ret, local.ret);
+
+    // Spans index the retained source.
+    try std.testing.expect(std.mem.indexOf(u8, snapshot.declText(snapshot.findDecl(1, "Point").?).?, "Int8") != null);
+    try std.testing.expect(!snapshot.decl(snapshot.findDecl(1, "take").?).kind.function.has_body);
+
+    var moved: usize = 0;
+    for (snapshot.units[1].bindings) |b| {
+        if (std.mem.eql(u8, b.name, "gone")) {
+            try std.testing.expect(b.moved and b.wholly_moved);
+            moved += 1;
+        }
+        if (std.mem.eql(u8, b.name, "kept")) try std.testing.expect(!b.moved);
+    }
+    try std.testing.expectEqual(@as(usize, 1), moved);
+}
+
+test "a snapshot keeps each declaration of a paired module with its own file" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "geo.cell", .data = "pub struct Point { copy x: Int }\npub fn name() -> arc String\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "geo.body", .data = "fn helper() -> Int { return 1 }\npub fn name() -> arc String { let arc s: String = \"a\" return s }\n" });
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var diagnostics: Io.Writer.Allocating = .init(arena.allocator());
+    var graph = try loadGraph(arena.allocator(), io, tmp.dir, "geo.cell", .{}, &diagnostics.writer);
+    var snapshot = try analyzeGraph(std.testing.allocator, &graph, &diagnostics.writer);
+    defer snapshot.deinit();
+    const text = snapshot.declText(snapshot.findDecl(0, "Point").?).?;
+    try std.testing.expect(std.mem.startsWith(u8, text, "pub struct Point"));
+    try std.testing.expect(std.mem.startsWith(u8, snapshot.declText(snapshot.findDecl(0, "helper").?).?, "fn helper"));
+    try std.testing.expectEqual(ast.Ownership.arc, snapshot.decl(snapshot.findDecl(0, "name").?).kind.function.ret_ownership);
 }
 
 test "graph checking applies owning field rules through a canonical import alias" {

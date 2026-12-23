@@ -241,6 +241,14 @@ void *cell_slice_at(const cell_slice_t *s, size_t elem_size, size_t index);
 /** Release the buffer and zero the header. Safe on an already-zeroed slice. */
 void cell_slice_free(cell_slice_t *s);
 
+/**
+ * Compiler-only cleanup for a caller's saved header. The setter must have
+ * left the original allocation live and either preserved the header or
+ * replaced it with fresh storage. Never use after an in-place resize.
+ */
+void cell_string_free_replaced(cell_string_t *saved, const cell_string_t *current);
+void cell_slice_free_replaced(cell_slice_t *saved, const cell_slice_t *current);
+
 /* ------------------------------------------------------------------------ */
 /* Optionals, T?                                                             */
 /* ------------------------------------------------------------------------ */
@@ -599,6 +607,13 @@ uint64_t cell_bits_shr(uint64_t value, uint64_t count, uint32_t width, bool is_s
  * remainder takes the dividend's sign, and MIN % -1 is 0. */
 uint64_t cell_int_div(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
 uint64_t cell_int_rem(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
+
+/* Checked integer addition, subtraction and multiplication, over the same bit
+ * patterns and widths. A result width cannot represent panics. Negation is
+ * cell_int_sub(0, x), so MIN and every nonzero unsigned value panic. */
+uint64_t cell_int_add(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
+uint64_t cell_int_sub(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
+uint64_t cell_int_mul(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
 
 
 /* ------------------------------------------------------------------------ */

@@ -1,5 +1,7 @@
 # Per-instantiation Result Layouts Implementation Plan
 
+**Status (2026-12-23):** Landed 2026-09-17 (`29bbe3e` to `0a29df3`). Its checkboxes were never ticked; [FEATURES](../../FEATURES.md) has the current state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace the single 24-byte `cell_result_t` with one exact C struct per scalar `Result<T, E>` pair, carried identically by the C, LLVM and MLIR backends, so `E` is no longer narrowed to `int32_t` and scalar Results travel in registers.

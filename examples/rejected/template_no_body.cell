@@ -1,0 +1,8 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: has no body to compile for these arguments
+// There is no external symbol for an instance.
+pub fn print_int(copy value: Int);
+
+fn ext(comptime copy n: Int) -> Int;
+
+fn main() { print_int(ext(1)) }

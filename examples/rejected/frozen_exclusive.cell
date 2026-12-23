@@ -1,0 +1,6 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: a compile-time value cannot be passed as 'exclusive'
+struct Point { x: Int }
+const ONE = Point { x: 1 }
+fn clear(exclusive p: Point) { p.x = 0 }
+pub fn main() { clear(ONE) }

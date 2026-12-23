@@ -1,5 +1,7 @@
 # Prelude group 3 Implementation Plan
 
+**Status (2026-12-23):** Landed 2026-09-16 (`17fef52`). Its checkboxes were never ticked; [FEATURES](../../FEATURES.md) has the current state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Every declaration in `stdlib/prelude.cell` links and runs through `cell build`/`cell run`, with partial operations returning optionals.

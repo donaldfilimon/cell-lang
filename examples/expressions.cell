@@ -4,16 +4,21 @@
 // codegen fully parenthesizes every binary expression.
 //
 // Precedence, tightest to loosest:
-//   unary   - ! & &mut
-//   6       * /
-//   5       + -
-//   4       < <= > >=
-//   3       == !=
+//   unary   - ! & &mut &exclusive
+//   10      * / %
+//   9       + -
+//   8       << >>
+//   7       < <= > >=
+//   6       == !=
+//   5       &
+//   4       ^
+//   3       |
 //   2       &&
 //   1       ||
 // All binary operators are LEFT associative.
 //
-// There is no %, no bitwise operator, no shift, and no compound assignment.
+// This example covers precedence only; bitwise/shift/division examples live
+// in their own files, and compound assignment in compound_assignment.cell.
 // See docs/SPEC.md section 5.
 
 pub fn mixed(shared a: Int, shared b: Int, shared c: Int, shared f: Bool) -> Bool {

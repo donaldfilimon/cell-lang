@@ -1,0 +1,6 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: depends on itself
+struct Point { x: Int }
+const A: Point = Point { x: B.x }
+const B: Point = Point { x: A.x }
+pub fn main() { }

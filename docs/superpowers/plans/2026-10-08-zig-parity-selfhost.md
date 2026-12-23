@@ -15,7 +15,9 @@ in the earlier full-language completion program.
 
 ## Implemented slices
 
-- Toolchain baseline: `0.18.0-dev.120+9fe22a29b`; existing manifest pin agrees.
+- The [December toolchain migration](../../MASTER-UPGRADE-2026-12-18.md) and
+  the [2026-12-22 upgrade](../../MASTER-UPGRADE-2026-12-22.md) moved the
+  manifest and inventory to `0.18.0-dev.1936+475c4cee8`.
 - Reproducible installed language-reference, command, target, and std source
   inventory. Extraction tooling is Zig/Python bootstrap tooling, not self-hosted.
   See `docs/ZIG-PARITY.md` for its semantic completeness boundaries.
@@ -42,6 +44,19 @@ in the earlier full-language completion program.
   [capability contracts](../../ZIG-CAPABILITY-CONTRACTS.md).
 
 ## Qualification receipts
+
+On 2026-12-19 `python3 tools/zig-parity.py --check-contracts` verified the
+[updated partitions](../../ZIG-CAPABILITY-CONTRACTS.md). All 90 public names
+in the installed `std.zig` matched Zig's reflected root namespace. Resolving
+the operations available through those names remains open.
+
+On 2026-12-22 the migration to Zig `0.18.0-dev.1936+475c4cee8` regenerated the
+inventory and partitions: 363 reference headings, 126 builtin headings, 87
+reflected std root names, 29 commands, 32 stdlib directory families, 558
+files and 28,901 declarations. The gate passed clean with 923 root tests, 52
+backend-answer programs, 56 ASan checks and 866 signatures across 65 examples
+with 0 disagreements and no skipped stage. Receipt:
+[MASTER-UPGRADE-2026-12-22](../../MASTER-UPGRADE-2026-12-22.md).
 
 On 2026-10-08, the final stable `tools/check.sh` run exited 0 with a
 `clean` verdict. It reported 865 library tests, checked the CLI/runtime test
@@ -92,8 +107,8 @@ No product code changed or full code gate was rerun for this documentation work.
    scalar/control-flow features, SIMD, atomics/threading, and cleanup parity.
    Donald selected full `comptime` interpreter design before a scalar-only
    constant implementation on 2026-10-08. The Proposed design is
-   [full comptime interpreter](../specs/2026-10-08-full-comptime-interpreter-design.md);
-   written design review precedes its detailed implementation plan.
+   [full comptime interpreter](../specs/2026-10-08-full-comptime-interpreter-design.md),
+   approved 2026-12-23. Its steps are listed below.
 4. Provide installed-stdlib-equivalent capabilities and build/target/package
    tooling, with bounded resource behavior and explicit unsupported cases.
 5. Bootstrap and compare a Cell-written compiler/analysis/library implementation;
@@ -103,4 +118,19 @@ No product code changed or full code gate was rerun for this documentation work.
 7. Run native macOS/Linux/Windows qualification against identical source and
    toolchain manifests. Only then report complete parity and self-hosting.
 
-No commits, pushes, release publication, or deployment have been authorized.
+## Comptime steps (approved 2026-12-23)
+
+Each step ends with a clean `tools/check.sh` and a commit on `main`.
+
+1. [x] NaN `!=` agrees on C, LLVM and MLIR.
+2. [x] Integer `+ - *` and negation panic on overflow on every backend.
+3. [x] `src/cell/semantic.zig` retains checked types, declarations and facts.
+4. [x] Scalar evaluator: `comptime expr`, `comptime { }` and module `const`.
+5. [x] Limits, refused effects and forcing-site diagnostics.
+6. [x] `comptime` parameters, `Type` and per-instance specialization.
+7. [x] Aggregates, frozen recipes and `meta.instantiate`: gate clean and
+       independently reviewed, 2026-12-23.
+
+The design's P01-P11 contracts follow in a separate plan.
+
+No pushes, release publication, or deployment have been authorized.

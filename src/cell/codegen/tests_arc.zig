@@ -890,7 +890,7 @@ test "an arc local declared in a while body is released at the end of every iter
     // Once, inside the loop, after the body's last statement.
     try expectOccurrences(e.text, "cell_arc_drop(a);", 1);
     try expectContains(e.text,
-        \\          i = (i + 1);
+        \\          i = (({ int64_t _int_left_0 = i; int64_t _int_right_0 = 1; (int64_t)cell_int_add((uint64_t)_int_left_0, (uint64_t)_int_right_0, 64, true); }));
         \\          cell_arc_drop(a);
         \\  }
     );

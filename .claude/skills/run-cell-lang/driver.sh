@@ -38,14 +38,15 @@
 #     --host FILE.c     extra C source to link (for bodyless declarations);
 #                       repeatable
 #     --backends LIST   comma separated subset of c,llvm,mlir (default: all)
-#     --no-build        use zig-out/bin/cell as-is, do not rebuild
+#     --no-build        use zig-out/bin/cell as-is, do not rebuild; with
+#                       CELL=path set, use that compiler instead
 #   Exit 0 only if every selected backend built, ran, and matched.
 
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
-CELL="$ROOT/zig-out/bin/cell"
+CELL=${CELL:-"$ROOT/zig-out/bin/cell"}
 
 expect=""; has_expect=0; hosts=""; backends="c,llvm,mlir"; build=1; src=""; explicit=0
 while [ $# -gt 0 ]; do

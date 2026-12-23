@@ -79,6 +79,13 @@ pub fn main(init: std.process.Init) !void {
     if (args.len < 2) return error.MissingSourcePaths;
     var buffer: [8192]u8 = undefined;
     var output: std.Io.File.Writer = .init(.stdout(), init.io, &buffer);
+    // Reflect the public namespace independently of the source walk. This
+    // deliberately does not force evaluation of platform-specific values.
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--std-root")) {
+        try std.json.Stringify.value(std.meta.declarations(std), .{}, &output.interface);
+        try output.interface.writeByte('\n');
+        return output.interface.flush();
+    }
     for (args[1..]) |path| {
         var file_arena: std.heap.ArenaAllocator = .init(init.gpa);
         defer file_arena.deinit();

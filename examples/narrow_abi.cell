@@ -1,0 +1,23 @@
+// The C host checks narrow parameters, calls back into these functions and
+// compares their results before returning a signed value to Cell.
+// EXPECT-OUTPUT: 42
+
+pub fn print_int(copy n: Int);
+pub fn host_compare(copy a: Int8, copy b: Int16, copy c: UInt8, copy d: UInt16, copy e: Byte, copy f: Bool) -> Int8;
+
+pub fn signed_byte() -> Int8 { return -128 }
+pub fn signed_short() -> Int16 {
+    var copy n: Int16 = 1
+    n = -32768
+    return n
+}
+pub fn unsigned_byte() -> UInt8 { return 255 }
+pub fn unsigned_short() -> UInt16 { return 65535 }
+pub fn octet() -> Byte { return 254 }
+pub fn echo_flag(copy value: Bool) -> Bool { return value }
+
+pub fn main() {
+    let copy correct: Int8 = -101
+    let copy answer = host_compare(copy signed_byte(), copy signed_short(), copy unsigned_byte(), copy unsigned_short(), copy octet(), copy echo_flag(copy true))
+    if answer == correct { print_int(42) } else { print_int(0) }
+}

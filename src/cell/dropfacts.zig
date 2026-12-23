@@ -5,6 +5,14 @@
 
 pub const ExitKind = @import("borrowck/model.zig").ExitKind;
 
+pub const Replacement = struct {
+    /// Owning binding ids, in argument order.
+    owners: []const u32,
+    /// Some paths may leave a slot unchanged. The old buffer is still live
+    /// on every path because the proof excludes in-place mutation and escape.
+    conditional: bool,
+};
+
 pub const DropFacts = struct {
     context: *const anyopaque,
     vtable: *const VTable,
@@ -15,6 +23,7 @@ pub const DropFacts = struct {
         was_moved: *const fn (*const anyopaque, u32) bool,
         live_at_exit: *const fn (*const anyopaque, ExitKind, usize, u32) bool,
         assign_releases_old_value: *const fn (*const anyopaque, [*]const u8) bool,
+        replacement: *const fn (*const anyopaque, usize) ?Replacement,
         /// True when this `break` must jump past the loop's `after_loop_skip`
         /// release. False for an ordinary break, and when the checker has no
         /// record: a missing fact keeps the break on the release path.
@@ -56,6 +65,10 @@ pub const DropFacts = struct {
 
     pub fn assignReleasesOldValue(self: DropFacts, name_ptr: [*]const u8) bool {
         return self.vtable.assign_releases_old_value(self.context, name_ptr);
+    }
+
+    pub fn replacement(self: DropFacts, args_key: usize) ?Replacement {
+        return self.vtable.replacement(self.context, args_key);
     }
 
     pub fn skipBreak(self: DropFacts, break_key: usize) bool {

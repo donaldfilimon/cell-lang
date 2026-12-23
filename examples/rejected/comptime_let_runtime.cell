@@ -1,0 +1,7 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: 'x' is a runtime value and cannot be used at compile time
+fn f(copy x: Int) -> Int {
+    comptime let n = x
+    return n
+}
+pub fn main() { let copy y = f(1) }

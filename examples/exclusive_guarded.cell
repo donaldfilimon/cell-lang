@@ -1,0 +1,30 @@
+// The first call returns after clearing only the list. The next two use
+// the same pair of owners, take opposite arms, then replace the String.
+// EXPECT-OUTPUT: 4127
+
+pub fn print_int(copy n: Int);
+pub fn str_len(shared s: String) -> Int;
+
+pub fn step(exclusive s: String, exclusive xs: [Int]) {
+    if str_len(shared s) < 2 {
+        xs = []
+        return
+    }
+    if str_len(shared s) < 3 {
+        xs = [999]
+    } else {
+        xs = [127]
+    }
+    s = "set"
+}
+
+pub fn main() {
+    var owned short: String = "a"
+    var owned items: [Int] = [1]
+    var owned text: String = "go"
+    step(&mut short, &mut items)
+    step(exclusive text, exclusive items)
+    step(text, items)
+    let copy first = match items[0] { Some(v) => v, None => 0, }
+    print_int((str_len(shared short) + str_len(shared text)) * 1000 + first)
+}

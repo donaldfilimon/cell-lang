@@ -31,6 +31,9 @@ pub const Parser = struct {
     /// here so a caller can render it; `root.zig` still returns only the bare
     /// error, so nothing surfaces this to the CLI yet.
     last_error: ?Failure = null,
+    /// Monotonic counter for parser-synthesized names (`for` desugaring), so
+    /// nested expansions never collide with each other or with source tokens.
+    synthetic_name_counter: usize = 0,
 
     pub const Failure = struct {
         span: Span,
@@ -87,7 +90,21 @@ pub const Parser = struct {
             _ = self.match(.semicolon);
             return self.item(.{ .use_decl = name }, start);
         }
-        return self.fail("expected item (fn/struct/enum/use)");
+        if (self.match(.kw_const)) {
+            return self.item(.{ .const_def = try self.parseConst(is_pub) }, start);
+        }
+        return self.fail("expected item (fn/struct/enum/const/use)");
+    }
+
+    fn parseConst(self: *Parser, is_public: bool) ParseError!ast.ConstDef {
+        const ownership = self.parseOwnership() orelse .owned;
+        const name = try self.expectIdent();
+        const ty: ?ast.TypeExpr = if (self.match(.colon)) try self.parseType() else null;
+        if (!self.check(.eq)) return self.fail("a 'const' needs a value: 'const NAME = value'");
+        try self.expect(.eq);
+        const value = try self.parseDelimitedExpr();
+        _ = self.match(.semicolon);
+        return .{ .name = name, .ownership = ownership, .ty = ty, .value = value, .is_public = is_public };
     }
 
     fn parseFn(self: *Parser, is_public: bool) ParseError!ast.FnDef {
@@ -97,6 +114,7 @@ pub const Parser = struct {
         errdefer params.deinit(self.allocator);
         if (!self.check(.r_paren)) {
             while (true) {
+                const is_comptime = self.match(.kw_comptime);
                 const ownership = self.parseOwnership() orelse .owned;
                 const pname = try self.expectIdent();
                 try self.expect(.colon);
@@ -105,6 +123,7 @@ pub const Parser = struct {
                     .name = pname,
                     .ownership = ownership,
                     .ty = ty,
+                    .is_comptime = is_comptime,
                 });
                 if (!self.match(.comma)) break;
             }
@@ -163,15 +182,35 @@ pub const Parser = struct {
         try self.expect(.l_brace);
         var variants: std.ArrayList([]const u8) = .empty;
         errdefer variants.deinit(self.allocator);
+        var explicit_values: std.ArrayList(?i64) = .empty;
+        defer explicit_values.deinit(self.allocator);
+        var has_explicit = false;
         while (!self.check(.r_brace) and !self.check(.eof)) {
             const v = try self.expectIdent();
             try variants.append(self.allocator, v);
+            var explicit: ?i64 = null;
+            if (self.match(.eq)) {
+                has_explicit = true;
+                const neg = self.match(.minus);
+                if (!self.match(.int)) return self.fail("expected integer enum discriminant");
+                const magnitude = try self.intFromPrev();
+                const signed: ast.IntegerLiteral = if (neg) -magnitude else magnitude;
+                if (signed < std.math.minInt(i32) or signed > std.math.maxInt(i32)) {
+                    return self.failSpan(tokenSpan(self.prev()), "enum value out of range");
+                }
+                explicit = @intCast(signed);
+            }
+            try explicit_values.append(self.allocator, explicit);
             _ = self.match(.comma);
         }
         try self.expect(.r_brace);
+        const names = try variants.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(names);
+        const values: []const ?i64 = if (has_explicit) try explicit_values.toOwnedSlice(self.allocator) else &.{};
         return .{
             .name = name,
-            .variants = try variants.toOwnedSlice(self.allocator),
+            .variants = names,
+            .explicit_values = values,
             .is_public = is_public,
         };
     }
@@ -227,6 +266,121 @@ pub const Parser = struct {
         return self.stmt(.{ .while_stmt = .{ .cond = cond, .body = body, .label = label } }, start);
     }
 
+    /// Build a fresh synthetic identifier that does not collide with any
+    /// source token lexeme. Used by `for` range desugaring so hidden counter
+    /// and end bindings cannot shadow user names.
+    fn freshForName(self: *Parser, prefix: []const u8) ParseError![]const u8 {
+        while (true) {
+            const n = self.synthetic_name_counter;
+            self.synthetic_name_counter += 1;
+            const candidate = try std.fmt.allocPrint(self.allocator, "{s}_{d}", .{ prefix, n });
+            var clash = false;
+            for (self.tokens) |t| {
+                if (std.mem.eql(u8, t.lexeme, candidate)) {
+                    clash = true;
+                    break;
+                }
+            }
+            if (!clash) return candidate;
+        }
+    }
+
+    /// `for name in start..end { ... }`: Int range iteration, desugared into
+    /// a scoped block with a hidden counter and end value, then an ordinary
+    /// `while counter < end` (SPEC 7.6). The hidden counter is advanced after
+    /// the loop variable copy and before the body, so `continue` reaches the
+    /// condition with the next index already staged and `break`/labels reuse
+    /// the existing loop lowering unchanged.
+    fn parseForRange(self: *Parser, start: Token, label: ?[]const u8) ParseError!ast.Stmt {
+        const name = try self.expectIdent();
+        if (std.mem.eql(u8, name, "_")) return self.fail("expected a loop binding name, not '_'");
+        if (!self.match(.kw_in)) return self.fail("expected 'in' after for binding");
+        const start_expr = try self.parseExpr();
+        try self.expect(.dot_dot);
+        const end_expr = try self.parseNoStructLitExpr();
+        try self.expect(.l_brace);
+        const body = try self.parseBlockBody();
+
+        const header_span = Span.merge(start_expr.span, end_expr.span);
+        const idx_name = try self.freshForName("__cell_for_idx");
+        const end_name = try self.freshForName("__cell_for_end");
+
+        const idx_ident_for_init = ast.Expr{ .kind = .{ .ident = idx_name }, .span = header_span };
+        const idx_let = ast.Stmt{
+            .kind = .{ .let = .{
+                .name = idx_name,
+                .ownership = .owned,
+                .mutable = true,
+                .ty = null,
+                .value = start_expr,
+            } },
+            .span = header_span,
+        };
+        const end_let = ast.Stmt{
+            .kind = .{ .let = .{
+                .name = end_name,
+                .ownership = .copy,
+                .mutable = false,
+                .ty = null,
+                .value = end_expr,
+            } },
+            .span = header_span,
+        };
+
+        const cond_left = try self.allocator.create(ast.Expr);
+        cond_left.* = .{ .kind = .{ .ident = idx_name }, .span = header_span };
+        const cond_right = try self.allocator.create(ast.Expr);
+        cond_right.* = .{ .kind = .{ .ident = end_name }, .span = header_span };
+        const cond = ast.Expr{
+            .kind = .{ .binary = .{ .op = .lt, .left = cond_left, .right = cond_right } },
+            .span = header_span,
+        };
+
+        var loop_body: std.ArrayList(ast.Stmt) = .empty;
+        errdefer loop_body.deinit(self.allocator);
+        try loop_body.append(self.allocator, .{
+            .kind = .{ .let = .{
+                .name = name,
+                .ownership = .copy,
+                .mutable = false,
+                .ty = null,
+                .value = idx_ident_for_init,
+            } },
+            .span = header_span,
+        });
+        {
+            const incr_left = try self.allocator.create(ast.Expr);
+            incr_left.* = .{ .kind = .{ .ident = idx_name }, .span = header_span };
+            const incr_right = try self.allocator.create(ast.Expr);
+            incr_right.* = .{ .kind = .{ .int = 1 }, .span = header_span };
+            const incr_value = ast.Expr{
+                .kind = .{ .binary = .{ .op = .add, .left = incr_left, .right = incr_right } },
+                .span = header_span,
+            };
+            try loop_body.append(self.allocator, .{
+                .kind = .{ .assign = .{
+                    .target = .{ .kind = .{ .ident = idx_name }, .span = header_span },
+                    .value = incr_value,
+                } },
+                .span = header_span,
+            });
+        }
+        try loop_body.appendSlice(self.allocator, body);
+
+        const while_stmt = ast.Stmt{
+            .kind = .{ .while_stmt = .{ .cond = cond, .body = try loop_body.toOwnedSlice(self.allocator), .label = label } },
+            .span = header_span,
+        };
+        var block_stmts: std.ArrayList(ast.Stmt) = .empty;
+        errdefer block_stmts.deinit(self.allocator);
+        try block_stmts.appendSlice(self.allocator, &.{ idx_let, end_let, while_stmt });
+        const block_expr = ast.Expr{
+            .kind = .{ .block = try block_stmts.toOwnedSlice(self.allocator) },
+            .span = self.spanFrom(start),
+        };
+        return self.stmt(.{ .expr = block_expr }, start);
+    }
+
     /// The optional `:name` after `break` or `continue` (SPEC 7.7).
     fn parseJumpLabel(self: *Parser) ParseError!?[]const u8 {
         if (!self.match(.colon)) return null;
@@ -238,14 +392,25 @@ pub const Parser = struct {
         self.allow_newline_bit_and = false;
         defer self.allow_newline_bit_and = saved;
         const start = self.current();
+        const is_comptime = self.check(.kw_comptime) and (self.peekIs(1, .kw_let) or self.peekIs(1, .kw_var));
+        if (is_comptime) _ = self.advance();
         if (self.match(.kw_let) or self.match(.kw_var)) {
             const mutable = self.prev().kind == .kw_var or self.match(.kw_mut);
+            if (is_comptime and mutable) return self.fail("a compile-time name cannot change; use a 'comptime { }' block with a 'var' inside");
             const ownership = self.parseOwnership() orelse .owned;
             const name = try self.expectIdent();
             var ty: ?ast.TypeExpr = null;
             if (self.match(.colon)) ty = try self.parseType();
             var value: ?ast.Expr = null;
             if (self.match(.eq)) value = try self.parseExpr();
+            if (is_comptime) {
+                const written = value orelse return self.fail("a 'comptime let' needs a value");
+                if (written.kind != .comptime_expr) {
+                    const inner = try self.allocator.create(ast.Expr);
+                    inner.* = written;
+                    value = .{ .kind = .{ .comptime_expr = .{ .value = inner } }, .span = written.span };
+                }
+            }
             _ = self.match(.semicolon);
             return self.stmt(.{ .let = .{
                 .name = name,
@@ -253,6 +418,7 @@ pub const Parser = struct {
                 .mutable = mutable,
                 .ty = ty,
                 .value = value,
+                .is_comptime = is_comptime,
             } }, start);
         }
         if (self.match(.kw_return)) {
@@ -265,17 +431,19 @@ pub const Parser = struct {
         }
         if (self.match(.kw_while)) return self.parseWhile(start, null);
         if (self.match(.kw_loop)) return self.parseLoop(start, null);
-        // `name: while ...` and `name: loop ...` (SPEC 7.7). Two tokens decide
-        // it, an identifier and then `:`, and no other statement can begin
-        // that way: an expression never starts `ident :` (a struct literal's
-        // `name: value` sits inside its braces), so this takes nothing from
-        // the expression fallthrough below.
+        if (self.match(.kw_for)) return self.parseForRange(start, null);
+        // `name: while ...`, `name: loop ...` and `name: for ...` (SPEC 7.7).
+        // Two tokens decide it, an identifier and then `:`, and no other
+        // statement can begin that way: an expression never starts `ident :`
+        // (a struct literal's `name: value` sits inside its braces), so this
+        // takes nothing from the expression fallthrough below.
         if (self.check(.ident) and self.peekIs(1, .colon)) {
             const label = self.advance().lexeme;
             _ = self.advance(); // the `:`
             if (self.match(.kw_while)) return self.parseWhile(start, label);
             if (self.match(.kw_loop)) return self.parseLoop(start, label);
-            return self.fail("a label must be followed by 'while' or 'loop'");
+            if (self.match(.kw_for)) return self.parseForRange(start, label);
+            return self.fail("a label must be followed by 'while', 'loop' or 'for'");
         }
         if (self.match(.kw_break)) {
             const label = try self.parseJumpLabel();
@@ -295,6 +463,20 @@ pub const Parser = struct {
         if (self.match(.eq)) {
             const value = try self.parseExpr();
             _ = self.match(.semicolon);
+            return self.stmt(.{ .assign = .{ .target = lhs, .value = value } }, start);
+        }
+        if (compoundAssignOp(self.current().kind)) |op| {
+            _ = self.advance();
+            const rhs = try self.parseExpr();
+            _ = self.match(.semicolon);
+            const left_ptr = try self.allocator.create(ast.Expr);
+            left_ptr.* = lhs;
+            const right_ptr = try self.allocator.create(ast.Expr);
+            right_ptr.* = rhs;
+            const value = ast.Expr{
+                .kind = .{ .binary = .{ .op = op, .left = left_ptr, .right = right_ptr } },
+                .span = Span.merge(lhs.span, rhs.span),
+            };
             return self.stmt(.{ .assign = .{ .target = lhs, .value = value } }, start);
         }
         _ = self.match(.semicolon);
@@ -436,6 +618,17 @@ pub const Parser = struct {
             p.* = inner;
             return self.expr(.{ .annotated = .{ .ownership = own, .value = p } }, start);
         }
+        if (self.match(.kw_comptime)) {
+            if (self.check(.kw_let) or self.check(.kw_var)) {
+                return self.fail("'comptime let' is a statement and cannot be used as a value");
+            }
+            // `comptime { }` is just the block. Anything else runs to the end
+            // of the expression, so `comptime a + b` forces the sum.
+            const inner = if (self.check(.l_brace)) try self.parsePrimary() else try self.parseBinary(0);
+            const p = try self.allocator.create(ast.Expr);
+            p.* = inner;
+            return self.expr(.{ .comptime_expr = .{ .value = p } }, start);
+        }
         if (self.match(.int)) {
             return self.expr(.{ .int = try self.intFromPrev() }, start);
         }
@@ -444,6 +637,9 @@ pub const Parser = struct {
         }
         if (self.match(.string)) {
             return self.expr(.{ .string = try self.stringValue(self.prev().lexeme) }, start);
+        }
+        if (self.check(.multiline_string)) {
+            return self.expr(.{ .string = try self.multilineStringValue() }, start);
         }
         if (self.match(.kw_true)) return self.expr(.{ .bool = true }, start);
         if (self.match(.kw_false)) return self.expr(.{ .bool = false }, start);
@@ -647,6 +843,9 @@ pub const Parser = struct {
         if (self.match(.string)) {
             return self.patternNode(.{ .string = try self.stringValue(self.prev().lexeme) }, start);
         }
+        if (self.check(.multiline_string)) {
+            return self.patternNode(.{ .string = try self.multilineStringValue() }, start);
+        }
         if (self.match(.kw_true)) return self.patternNode(.{ .bool = true }, start);
         if (self.match(.kw_false)) return self.patternNode(.{ .bool = false }, start);
         if (self.match(.kw_none)) {
@@ -791,6 +990,22 @@ pub const Parser = struct {
             .shl, .shr => 8,
             .plus, .minus => 9,
             .star, .slash, .percent => 10,
+            else => null,
+        };
+    }
+
+    fn compoundAssignOp(kind: TokenKind) ?ast.BinaryOp {
+        return switch (kind) {
+            .plus_eq => .add,
+            .minus_eq => .sub,
+            .star_eq => .mul,
+            .slash_eq => .div,
+            .percent_eq => .rem,
+            .amp_eq => .bit_and,
+            .pipe_eq => .bit_or,
+            .caret_eq => .bit_xor,
+            .shl_eq => .shl,
+            .shr_eq => .shr,
             else => null,
         };
     }
@@ -940,6 +1155,7 @@ pub const Parser = struct {
     }
 
     fn expectIdent(self: *Parser) ParseError![]const u8 {
+        if (self.check(.kw_comptime)) return self.fail("'comptime' is a reserved word and cannot be a name");
         if (self.match(.ident)) return self.prev().lexeme;
         return self.fail("expected identifier");
     }
@@ -1001,6 +1217,23 @@ pub const Parser = struct {
         return try buf.toOwnedSlice(self.allocator);
     }
 
+    /// Join consecutive `\\...` multiline string lines into one byte string.
+    /// Each line's two leading backslashes are stripped; adjacent lines get a
+    /// single newline between them, with none after the last. Lines contain
+    /// no escapes (SPEC 2.8).
+    fn multilineStringValue(self: *Parser) ParseError![]const u8 {
+        var buf: std.ArrayList(u8) = .empty;
+        errdefer buf.deinit(self.allocator);
+        var first = true;
+        while (self.match(.multiline_string)) {
+            const raw = self.prev().lexeme;
+            if (!first) try buf.append(self.allocator, '\n');
+            first = false;
+            try buf.appendSlice(self.allocator, raw[2..]);
+        }
+        return try buf.toOwnedSlice(self.allocator);
+    }
+
     /// Record where and why the parse failed, then return the error. Only the
     /// first failure is kept: later ones are consequences of it.
     fn failSpan(self: *Parser, span: Span, msg: []const u8) ParseError {
@@ -1020,8 +1253,8 @@ pub const Parser = struct {
 
     /// Base 0 so `0x`/`0b`/`0o` prefixes select the radix. Underscores in a
     /// well-formed lexeme are ignored by `parseInt`.
-    fn intFromPrev(self: *Parser) ParseError!i64 {
-        return std.fmt.parseInt(i64, self.prev().lexeme, 0) catch {
+    fn intFromPrev(self: *Parser) ParseError!ast.IntegerLiteral {
+        return std.fmt.parseInt(u64, self.prev().lexeme, 0) catch {
             return self.failSpan(tokenSpan(self.prev()), "invalid integer literal");
         };
     }
@@ -1045,10 +1278,12 @@ fn looksLikeNumberLexeme(lexeme: []const u8) bool {
 fn invalidTokenMessage(lexeme: []const u8) []const u8 {
     if (lexeme.len > 0 and lexeme[0] == '"') return "unterminated string literal";
     if (hasHexPrefix(lexeme)) {
-        if (std.mem.indexOfScalar(u8, lexeme, '.') != null) return "hexadecimal floats are not implemented";
-        for (lexeme[2..]) |c| {
-            if (c == 'p' or c == 'P') return "hexadecimal floats are not implemented";
-        }
+        // A malformed hex float keeps its prefix; valid forms are `.float`
+        // tokens and never reach this diagnostic.
+        if (std.mem.indexOfScalar(u8, lexeme, '.') != null or
+            std.mem.indexOfScalar(u8, lexeme, 'p') != null or
+            std.mem.indexOfScalar(u8, lexeme, 'P') != null)
+            return "invalid hexadecimal float literal";
         return "invalid integer literal";
     }
     if (looksLikeNumberLexeme(lexeme)) {
@@ -1129,6 +1364,118 @@ test "type arguments are refused on anything but Result, and Result takes two" {
 /// The single statement of the single function in a parsed module.
 fn onlyStmt(module: ast.Module) ast.Stmt {
     return module.items[0].kind.fn_def.body.?[0];
+}
+
+test "compound assignment desugars to the binary operation over the same target" {
+    var parsed = try parseForTest(
+        \\pub fn f() {
+        \\  var x = 1
+        \\  x += 2
+        \\  x -= 3
+        \\  x *= 4
+        \\  x /= 5
+        \\  x %= 6
+        \\  x &= 7
+        \\  x |= 8
+        \\  x ^= 9
+        \\  x <<= 10
+        \\  x >>= 11
+        \\}
+    );
+    defer parsed.deinit();
+    const body = parsed.module.items[0].kind.fn_def.body.?;
+    const expected = [_]ast.BinaryOp{ .add, .sub, .mul, .div, .rem, .bit_and, .bit_or, .bit_xor, .shl, .shr };
+    try std.testing.expectEqual(@as(usize, 11), body.len);
+    for (expected, 0..) |op, i| {
+        const assignment = body[i + 1].kind.assign;
+        try std.testing.expectEqualStrings("x", assignment.target.kind.ident);
+        const binary = assignment.value.kind.binary;
+        try std.testing.expectEqual(op, binary.op);
+        try std.testing.expectEqualStrings("x", binary.left.kind.ident);
+        try std.testing.expectEqual(@as(i64, @intCast(i + 2)), binary.right.kind.int);
+    }
+}
+
+test "multiline string lines join with newlines between them and no escapes" {
+    var parsed = try parseForTest("pub fn main() {\n    take(\n        \\\\alpha\n        \\\\beta\n        \\\\\n        \\\\gamma\n    )\n}");
+    defer parsed.deinit();
+    const body = parsed.module.items[0].kind.fn_def.body.?;
+    const value = body[0].kind.expr.kind.call.args[0];
+    try std.testing.expectEqualStrings("alpha\nbeta\n\ngamma", value.kind.string);
+}
+
+test "for range desugars to a scoped while with immutable loop binding" {
+    var parsed = try parseForTest(
+        \\pub fn f() {
+        \\  outer: for i in 0..4 {
+        \\    take(i)
+        \\  }
+        \\}
+    );
+    defer parsed.deinit();
+    const body = parsed.module.items[0].kind.fn_def.body.?;
+    const block = body[0].kind.expr.kind.block;
+    try std.testing.expectEqual(@as(usize, 3), block.len);
+    const idx_let = block[0].kind.let;
+    try std.testing.expect(idx_let.mutable);
+    try std.testing.expect(std.mem.startsWith(u8, idx_let.name, "__cell_for_idx_"));
+    const end_let = block[1].kind.let;
+    try std.testing.expect(!end_let.mutable);
+    try std.testing.expect(std.mem.startsWith(u8, end_let.name, "__cell_for_end_"));
+    const loop_stmt = block[2].kind.while_stmt;
+    try std.testing.expectEqualStrings("outer", loop_stmt.label.?);
+    try std.testing.expectEqual(ast.BinaryOp.lt, loop_stmt.cond.kind.binary.op);
+    try std.testing.expectEqual(@as(usize, 3), loop_stmt.body.len);
+    const user_binding = loop_stmt.body[0].kind.let;
+    try std.testing.expectEqualStrings("i", user_binding.name);
+    try std.testing.expectEqual(ast.Ownership.copy, user_binding.ownership);
+    try std.testing.expectEqual(@as(i64, 0), block[0].kind.let.value.?.kind.int);
+    try std.testing.expectEqual(ast.BinaryOp.add, loop_stmt.body[1].kind.assign.value.kind.binary.op);
+    try std.testing.expectEqualStrings("take", loop_stmt.body[2].kind.expr.kind.call.callee.kind.ident);
+}
+
+test "enum explicit discriminants parse and compute following implicit values" {
+    var tp = try parseForTest(
+        \\pub enum Code { Zero = 0, Ten = 10, Eleven, Neg = -2, Next }
+    );
+    defer tp.deinit();
+    const e = tp.module.items[0].kind.enum_def;
+    try std.testing.expectEqual(@as(usize, 5), e.variants.len);
+    try std.testing.expectEqual(@as(usize, 5), e.explicit_values.len);
+    try std.testing.expectEqual(@as(?i64, 0), e.explicit_values[0]);
+    try std.testing.expectEqual(@as(?i64, 10), e.explicit_values[1]);
+    try std.testing.expectEqual(@as(?i64, null), e.explicit_values[2]);
+    try std.testing.expectEqual(@as(?i64, -2), e.explicit_values[3]);
+    try std.testing.expectEqual(@as(?i64, null), e.explicit_values[4]);
+    try std.testing.expectEqual(@as(i64, 11), e.variantValue(2));
+    try std.testing.expectEqual(@as(i64, -1), e.variantValue(4));
+
+    try std.testing.expectEqualStrings(
+        "expected integer enum discriminant",
+        try parseErrorFor("pub enum Bad { A = x }"),
+    );
+    try std.testing.expectEqualStrings(
+        "enum value out of range",
+        try parseErrorFor("pub enum Bad { A = 3000000000 }"),
+    );
+}
+
+fn parseEnumAndFree(allocator: std.mem.Allocator, tokens: []const lexer.Token) !void {
+    var p = Parser.init(allocator, tokens, "t.cell");
+    try p.expect(.kw_enum);
+    const e = try p.parseEnum(false);
+    allocator.free(e.variants);
+    allocator.free(e.explicit_values);
+}
+
+test "enum parsing survives every allocation failure" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "enum E { A, B, C }", "enum E { A = 1, B, C }" }) |src| {
+        var lex = lexer.Lexer.init(src, "t.cell");
+        const toks = try lex.tokenizeAll(arena.allocator());
+        try std.testing.checkAllAllocationFailures(std.testing.allocator, parseEnumAndFree, .{toks.items});
+    }
 }
 
 test "parse fn" {
@@ -1713,11 +2060,46 @@ test "unterminated string is a parse error" {
     );
 }
 
-test "hexadecimal floats are refused as literals" {
-    try std.testing.expectEqualStrings(
-        "hexadecimal floats are not implemented",
-        try parseErrorFor("pub fn main() { let copy a = 0x1p1 }"),
+test "hexadecimal float literals parse with exact binary values" {
+    var tp = try parseForTest(
+        \\pub fn main() {
+        \\  let copy a = 0x1p1
+        \\  let copy b = 0x1.8p+1
+        \\  let copy c = 0x1_0p-1
+        \\  let copy d = 0x103.70
+        \\  let copy e = 0x1.8
+        \\}
     );
+    defer tp.deinit();
+    const body = tp.module.items[0].kind.fn_def.body.?;
+    try std.testing.expectEqual(@as(f64, 2.0), body[0].kind.let.value.?.kind.float);
+    try std.testing.expectEqual(@as(f64, 3.0), body[1].kind.let.value.?.kind.float);
+    try std.testing.expectEqual(@as(f64, 8.0), body[2].kind.let.value.?.kind.float);
+    try std.testing.expectEqual(@as(f64, 259.4375), body[3].kind.let.value.?.kind.float);
+    try std.testing.expectEqual(@as(f64, 1.5), body[4].kind.let.value.?.kind.float);
+}
+
+test "malformed hexadecimal floats are refused as one literal" {
+    try std.testing.expectEqualStrings(
+        "invalid hexadecimal float literal",
+        try parseErrorFor("pub fn main() { let copy a = 0x1p }"),
+    );
+    try std.testing.expectEqualStrings(
+        "invalid hexadecimal float literal",
+        try parseErrorFor("pub fn main() { let copy a = 0x1p+ }"),
+    );
+    try std.testing.expectEqualStrings(
+        "invalid integer literal",
+        try parseErrorFor("pub fn main() { let copy a = 0x_1 }"),
+    );
+}
+
+test "integer tokens stop at the full unsigned word before applying a sign" {
+    for ([_][]const u8{
+        "pub fn a() { 18446744073709551616 }",
+        "pub fn a() { -0x1_0000_0000_0000_0000 }",
+        "pub fn a(copy n: UInt) { match n { 18446744073709551616 => 1, _ => 0 } }",
+    }) |source| try std.testing.expectEqualStrings("invalid integer literal", try parseErrorFor(source));
 }
 
 test "adjacent and trailing underscores are refused as literals" {
@@ -1778,9 +2160,9 @@ test "a label before while or loop is carried, and jumps carry the label they na
     try std.testing.expect(inner.body[2].kind.break_stmt.label == null);
 }
 
-test "a label must be followed by while or loop, and a jump label must be a name" {
+test "a label must be followed by while, loop or for, and a jump label must be a name" {
     try std.testing.expectEqualStrings(
-        "a label must be followed by 'while' or 'loop'",
+        "a label must be followed by 'while', 'loop' or 'for'",
         try parseErrorFor("pub fn f() {\n  outer: let x = 1\n}"),
     );
     try std.testing.expectEqualStrings(

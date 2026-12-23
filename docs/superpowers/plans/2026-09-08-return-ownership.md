@@ -1,5 +1,7 @@
 # Preserve return ownership through HIR
 
+**Status (2026-12-23):** Landed 2026-09-08 (`0e52c55`).
+
 Parent: full-language completion milestones 2 and 3. This is a safety slice,
 not completed ARC support or three-backend parity.
 

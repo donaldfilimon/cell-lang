@@ -31,11 +31,9 @@
  * intended failure: the example prints one integer, and a backend that gets
  * the ABI wrong cannot reach the print.
  *
- * NOTHING HERE FREES ANYTHING. `reset_str` overwrites the caller's string with
- * a second heap buffer and neither backend inserts a drop for a borrowed
- * binding, so the first buffer leaks by design for the length of one process.
- * A free here would be a double free the moment drop insertion reaches this
- * shape, and the example exists to measure a write, not a lifetime.
+ * The host transfers each fresh buffer to the Cell caller. It never frees a
+ * borrow. For these unconditional setters the caller saves the old headers
+ * and frees them after the calls, then frees the final values at scope exit.
  */
 
 #include "cell_rt.h"

@@ -284,7 +284,14 @@ fn reportSignatureMismatch(
         return true;
     }
     for (declared.params, defined.params, 0..) |want, have, i| {
-        if (want.ownership != have.ownership or !typeEq(&want.ty, &have.ty)) {
+        if (want.is_comptime != have.is_comptime) {
+            try writer.print(
+                "{s}:{d}:{d}: error: '{s}' body does not match its declaration: parameter {d} is 'comptime' in only one of them\n",
+                .{ path, span.line, span.column, defined.name, i + 1 },
+            );
+            return true;
+        }
+        if (want.ownership != have.ownership or !typeEq(&want.ty, &have.ty, declared, defined)) {
             var want_buf: [128]u8 = undefined;
             var have_buf: [128]u8 = undefined;
             try writer.print(
@@ -304,7 +311,7 @@ fn reportSignatureMismatch(
             return true;
         }
     }
-    if (!optionalTypeEq(declared.return_type, defined.return_type)) {
+    if (!optionalTypeEq(declared, defined)) {
         var want_buf: [128]u8 = undefined;
         var have_buf: [128]u8 = undefined;
         try writer.print(
@@ -333,36 +340,46 @@ fn ownName(o: ast.Ownership) []const u8 {
     };
 }
 
-fn typeEq(a: *const ast.TypeExpr, b: *const ast.TypeExpr) bool {
+/// Compile-time parameters are compared by position: the two halves may give
+/// them different names, and later types mention those names.
+fn sameParam(name: []const u8, other: []const u8, declared: ast.FnDef, defined: ast.FnDef) bool {
+    for (declared.params, defined.params) |want, have| {
+        if (!want.is_comptime) continue;
+        if (eql(want.name, name) or eql(have.name, other)) return eql(want.name, name) and eql(have.name, other);
+    }
+    return eql(name, other);
+}
+
+fn typeEq(a: *const ast.TypeExpr, b: *const ast.TypeExpr, declared: ast.FnDef, defined: ast.FnDef) bool {
     return switch (a.*) {
         .unit => b.* == .unit,
         .name => |n| switch (b.*) {
-            .name => |m| eql(n, m),
+            .name => |m| sameParam(n, m, declared, defined),
             else => false,
         },
         .optional => |inner| switch (b.*) {
-            .optional => |other| typeEq(inner, other),
+            .optional => |other| typeEq(inner, other, declared, defined),
             else => false,
         },
         .list => |inner| switch (b.*) {
-            .list => |other| typeEq(inner, other),
+            .list => |other| typeEq(inner, other, declared, defined),
             else => false,
         },
         .result => |r| switch (b.*) {
-            .result => |s| typeEq(r.ok, s.ok) and typeEq(r.err, s.err),
+            .result => |s| typeEq(r.ok, s.ok, declared, defined) and typeEq(r.err, s.err, declared, defined),
             else => false,
         },
         .ref => |r| switch (b.*) {
-            .ref => |s| r.ownership == s.ownership and typeEq(r.inner, s.inner),
+            .ref => |s| r.ownership == s.ownership and typeEq(r.inner, s.inner, declared, defined),
             else => false,
         },
     };
 }
 
-fn optionalTypeEq(a: ?ast.TypeExpr, b: ?ast.TypeExpr) bool {
-    if (a == null and b == null) return true;
-    if (a == null or b == null) return false;
-    return typeEq(&a.?, &b.?);
+fn optionalTypeEq(declared: ast.FnDef, defined: ast.FnDef) bool {
+    const a = declared.return_type orelse return defined.return_type == null;
+    const b = defined.return_type orelse return false;
+    return typeEq(&a, &b, declared, defined);
 }
 
 fn typeStr(ty: *const ast.TypeExpr, buf: *[128]u8) []const u8 {
@@ -444,6 +461,9 @@ pub const Unit = struct {
     source: []const u8,
     imports: []Import,
     is_entry: bool,
+    /// Declares compiler intrinsics. No source file can set this, whatever it
+    /// is called. Such a unit is checked but never emitted.
+    is_compiler: bool = false,
 };
 
 pub const Import = struct {
@@ -452,7 +472,7 @@ pub const Import = struct {
     span: ast.Span,
 };
 
-pub const StdModule = struct { name: []const u8, source: []const u8 };
+pub const StdModule = struct { name: []const u8, source: []const u8, is_compiler: bool = false };
 pub const GraphOptions = struct {
     module_roots: []const []const u8 = &.{},
     std_modules: []const StdModule = &.{},
@@ -491,11 +511,11 @@ pub fn loadGraph(
         .dir = dir,
         .options = options,
         .writer = writer,
-        .seen = .init(allocator),
-        .names = .init(allocator),
+        .seen = .empty,
+        .names = .empty,
     };
-    defer builder.seen.deinit();
-    defer builder.names.deinit();
+    defer builder.seen.deinit(allocator);
+    defer builder.names.deinit(allocator);
     defer builder.stack.deinit(allocator);
     errdefer builder.units.deinit(allocator);
     for (options.module_roots) |root| {
@@ -518,8 +538,8 @@ const GraphBuilder = struct {
     writer: *Io.Writer,
     units: std.ArrayList(Unit) = .empty,
     /// null denotes a unit on the active DFS stack; an index denotes done.
-    seen: std.StringHashMap(?usize),
-    names: std.StringHashMap(struct { identity: []const u8, path: []const u8 }),
+    seen: std.hash_map.String(?usize),
+    names: std.hash_map.String(struct { identity: []const u8, path: []const u8 }),
     stack: std.ArrayList([]const u8) = .empty,
 
     const Resolved = union(enum) { path: []const u8, embedded: StdModule };
@@ -555,10 +575,10 @@ const GraphBuilder = struct {
                     return error.ModuleNameCollision;
                 }
             } else {
-                try self.names.put(name, .{ .identity = identity, .path = path });
+                try self.names.put(self.allocator, name, .{ .identity = identity, .path = path });
             }
         }
-        try self.seen.put(identity, null);
+        try self.seen.put(self.allocator, identity, null);
         try self.stack.append(self.allocator, path);
         defer _ = self.stack.pop();
         const loaded: Loaded = switch (resolved) {
@@ -610,8 +630,9 @@ const GraphBuilder = struct {
             .source = loaded.source,
             .imports = try imports.toOwnedSlice(self.allocator),
             .is_entry = is_entry,
+            .is_compiler = resolved == .embedded and resolved.embedded.is_compiler,
         });
-        try self.seen.put(identity, index);
+        try self.seen.put(self.allocator, identity, index);
         return index;
     }
 
@@ -688,4 +709,31 @@ test "classify maps the four pairing extensions" {
     try std.testing.expectEqual(Role.body, classify("geometry.bod"));
     try std.testing.expectEqual(Role.other, classify("notes.txt"));
     try std.testing.expectEqual(Role.module, classify("examples/pairing/geometry.cell"));
+}
+
+test "a pair must agree on which parameters are comptime" {
+    const declared = "pub fn f(comptime copy T: Type, copy v: T) -> [T];";
+    const cases = [_]struct { defined: []const u8, message: ?[]const u8 }{
+        .{ .defined = "pub fn f(comptime copy T: Type, copy v: T) -> [T] { return [v] }", .message = null },
+        // The halves may name a compile-time parameter differently.
+        .{ .defined = "pub fn f(comptime copy U: Type, copy v: U) -> [U] { return [v] }", .message = null },
+        .{ .defined = "pub fn f(copy T: Type, copy v: T) -> [T] { return [v] }", .message = "parameter 1 is 'comptime' in only one of them" },
+        .{ .defined = "pub fn f(comptime copy U: Type, copy v: T) -> [U] { return [v] }", .message = "parameter 2 is declared" },
+        .{ .defined = "pub fn f(comptime copy U: Type, copy v: U) -> [T] { return [v] }", .message = "return type is declared" },
+    };
+    for (cases) |case| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        var defs: [2]ast.FnDef = undefined;
+        for ([_][]const u8{ declared, case.defined }, &defs) |source, *def| {
+            var lex = lexer.Lexer.init(source, "t.cell");
+            const tokens = try lex.tokenizeAll(arena.allocator());
+            var p = parser.Parser.init(arena.allocator(), tokens.items, "t.cell");
+            def.* = (try p.parseModule()).items[0].kind.fn_def;
+        }
+        var out: Io.Writer.Allocating = .init(arena.allocator());
+        const refused = try reportSignatureMismatch(&out.writer, "t.body", .none, defs[1], defs[0], "t");
+        try std.testing.expectEqual(case.message != null, refused);
+        if (case.message) |want| try std.testing.expect(std.mem.indexOf(u8, out.written(), want) != null);
+    }
 }

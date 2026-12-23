@@ -1,0 +1,11 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: has 'comptime' parameters, so it can only be called
+// There is no one function to refer to.
+pub fn print_int(copy value: Int);
+
+fn f(comptime copy n: Int) -> Int { return n }
+
+fn main() {
+    let g = f
+    print_int(1)
+}

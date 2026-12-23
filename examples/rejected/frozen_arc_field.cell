@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: a 'const' of type Shared is not implemented
+struct Shared { arc name: String }
+const ONE = Shared { name: "cell" }
+pub fn main() { }

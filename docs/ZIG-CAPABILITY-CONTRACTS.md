@@ -3,24 +3,30 @@
 Status: Partial. This is an acceptance map, not an implementation plan or a
 claim of feature parity. It preserves the full language, library, toolchain,
 self-hosting, LSP, highlighting, editor and native-platform objective.
-The full `comptime` design awaits written-spec approval independently.
+The `comptime` design was approved on 2026-12-23 and its first seven steps are
+implemented; the P01-P11 contracts in it are not.
 
-The 2026-10-08 baseline is Zig `0.18.0-dev.120+9fe22a29b`. The compiler pin has since moved to
-`0.18.0-dev.1708+99ab0934a`; this inventory has not been regenerated for it.
-Refreshing `tools/zig-parity.py` produced the same 6,266,467-byte inventory as
-the prior snapshot, SHA-256
-`1a1d06c4986f94be3ac633642df2f1c2de5a64aa9f6b86dbcb418030a929a9ef`.
+On 2026-12-22 an extraction for Zig `0.18.0-dev.1936+475c4cee8` produced a
+6,797,496-byte inventory with SHA-256
+`3f0391e2a75a7b88029ce5cfaefbad46063b0fba354ed87381244dcd578237f3`.
 The curated [coverage map](zig-parity-contracts.json) binds its partitions to
 that inventory, language reference, stdlib manifest and target manifest.
 
-The partitions account for all 355 extracted reference headings, 124 builtin
-headings, 92 public root declarations in `std.zig`, 30 compiler commands and
-31 stdlib directory families containing 564 files. Mechanical comparison
-found no missing, extra or duplicated entries in these partitions. This proves
-discovery coverage only: aliases, type-generated APIs, constraints, target
-conditions and semantic reachability remain to be resolved. The 28,243 public
-source declarations include nested/test-local declarations; they are not a
-count of reachable user APIs. See [inventory limitations](ZIG-PARITY.md).
+`python3 tools/zig-parity.py --check-contracts` verified partitions covering
+363 extracted reference headings, 126 builtin headings, 87 public root names
+in `std.zig`, 29 compiler help commands and 32 stdlib directory families
+containing 558 files. Compiler reflection confirmed all 87 root names.
+The 28,901 public source declarations include nested and test-local declarations.
+Aliases, type-generated APIs, constraints, target conditions and semantic
+reachability remain open. See [inventory limitations](ZIG-PARITY.md).
+
+The 0.18.0-dev.1936 delta adds `@deprecated` and `@freeze` builtins (mapped
+under Functions/C ABI and Debug/safety/codegen respectively), documents
+`for ... else`, `while ... else`, `noalias` parameter aliasing, address
+spaces, cold functions and exported functions, removes the managed hash-map
+root aliases `ArrayHashMapUnmanaged`, `AutoArrayHashMapUnmanaged` and
+`StringArrayHashMapUnmanaged`, and replaces the compiler help command `std`
+with `doc`.
 
 ## Evidence rules
 
@@ -39,7 +45,7 @@ A Cell refusal proves a safe boundary; it does not satisfy positive parity.
 Cell syntax and ownership may differ, but every claimed equivalent capability
 needs an executable mapping rather than a similarly named declaration.
 
-The latest code receipt is `/private/tmp/cell-bits-release-gate.log` and `.exit`:
+The 2026-10-08 code receipt is `/private/tmp/cell-bits-release-gate.log` and `.exit`:
 exit 0, 882 library tests, 40 backend-answer programs, 70 AddressSanitizer
 programs and 608 signatures across 54 examples. Disclosed nonzero leak pins
 remain incompleteness evidence. This receipt qualifies native macOS cases,
@@ -57,7 +63,7 @@ historical SPEC/AGENTS snapshots do not override live source and newer receipts.
 | Family | Current Cell subset and evidence | Qualification needed for the complete family |
 | --- | --- | --- |
 | Reference metadata | Introduction/documentation/navigation headings are discovery metadata; the embedded prelude is a Partial stdlib entry point ([prelude](../stdlib/prelude.cell)). | Introductory equivalent programs and API-level contracts. Do not turn table-of-contents or style headings into invented runtime features. |
-| Lexing/grammar | Partial ASCII identifiers, numeric literals, comments, decoded byte/Unicode scalar string escapes ([lexer](../src/cell/lexer.zig), [parser](../src/cell/parser.zig), [escapes](../examples/string_unicode.cell)). | Source encodings, malformed input/spans, quoted and Unicode identifiers, multiline/advanced strings, hexadecimal floats, every precedence and ambiguity rule. Reserved words alone are not grammar support. |
+| Lexing/grammar | Partial ASCII identifiers, numeric literals, comments, decoded byte/Unicode scalar string escapes ([lexer](../src/cell/lexer.zig), [parser](../src/cell/parser.zig), [escapes](../examples/string_unicode.cell)). | Source encodings, malformed input/spans, quoted and Unicode identifiers, raw/interpolated strings and every precedence and ambiguity rule. Reserved words alone are not grammar support. |
 | Names/bindings | Partial local let/var, assignments, modules and qualified exports. No global variable/TLS/general destructuring item ([AST](../src/cell/ast.zig), [modules](../examples/modules/main.cell)). | Globals/initialization, TLS isolation, destructuring evaluation/ownership, scopes/shadowing, mutation and definite initialization. |
 | Numbers/operators | Partial fixed 8/16/32/64-bit integers/Byte and f32/f64; checked width-preserving bit operations and checked truncating integer division and remainder ([types](../src/cell/types.zig), [bit fixture](../examples/integer_bits.cell), [division fixture](../examples/integer_division.cell)). | Arbitrary/zero widths, large literals, casts/peer resolution, overflow modes, exact/saturating/wrapping operations, compound assignment, division/rounding rules, NaN/infinity/signed zero and source-order effects in both phases. |
 | Arrays/vectors/pointers/slices | Partial lists/ownership borrows; general fixed arrays, raw pointers, vector and sentinel/address-space types absent ([type AST](../src/cell/ast.zig)). `[T]` is a Cell list, not Zig's `[N]T`. | Fixed/multidimensional/zero-length arrays, sentinels, slices, pointer qualifiers/arithmetic/alignment/null/volatile access, alias rules, vector masks/shuffles/reductions and target lowering. |
@@ -65,7 +71,7 @@ historical SPEC/AGENTS snapshots do not override live source and newer receipts.
 | Control flow | Partial if/block/match, while/loop, labelled jumps ([labels](../examples/labels.cell), [checker](../src/cell/typecheck.zig)). | Iteration, value-bearing jumps, exhaustive matches/guards, captures, inline control flow, defer/error cleanup and all exits/divergence/unreachable behavior. |
 | Functions | Partial named typed functions/calls. Function values, calling-convention controls, inferred/generic parameters, closures and inline controls incomplete or absent ([function AST](../src/cell/ast.zig)). | Recursive/indirect/inline calls, inference, erased compile-time arguments, reflection, call modifiers and ABI/exact evaluation order. |
 | Errors/optionals | Partial scalar Optional/Result across backends; owning String wrappers C-only ([optional fixture](../examples/optionals.cell), [Result fixture](../examples/results_string.cell)). No Zig error-set/try/catch/errdefer/tracing model. | Error-set inference/merging/casts, propagation/catches/traces, error-only cleanup, nested/resource wrappers, invalid unwraps, optional-pointer representation and exactly-once destruction. Result is not proof of error-union parity. |
-| Comptime/generics/reflection | Absent public evaluator, metatype and general specialization; host Zig comptime is not Cell support ([AST](../src/cell/ast.zig), [Proposed design](superpowers/specs/2026-10-08-full-comptime-interpreter-design.md)). | Complete admitted expression/type/control-flow evaluation; phase separation, dependent/generated types, identity/instantiation, quotas, effects, diagnostics, reflection and runtime materialization. |
+| Comptime/generics/reflection | Partial: evaluation of ordinary functions, constants, `comptime` parameters with `Type`, per-instance specialization and explicit instantiation of owned values ([evaluator](../src/cell/comptime.zig), [parameters](../examples/comptime_params.cell), [recipes](../examples/comptime_recipes.cell), [design](superpowers/specs/2026-10-08-full-comptime-interpreter-design.md)). No reflection, generated types, inference or `inline` control flow. | Complete admitted expression/type/control-flow evaluation; phase separation, dependent/generated types, identity/instantiation, quotas, effects, diagnostics, reflection and runtime materialization. |
 | Assembly | Absent public assembly expression/item ([AST](../src/cell/ast.zig)). | Global/inline assembly, target constraints, clobbers, volatile effects, symbols and executable calling-convention checks. |
 | Atomics/concurrency | General language atomics/TLS absent; atomic ARC refcounts are a narrow runtime substrate ([runtime](../runtime/cell_rt.c)). | Memory orders, compare-exchange success/failure, publication/contended tests, TLS and single-thread controls on each target. Historical Zig async syntax is not current-master functionality; inspect current `std.Io` concurrency instead. |
 | Safety/memory | Partial borrow rules and cleanup with disclosed residuals ([OWNERSHIP.md](OWNERSHIP.md), [leak contracts](../examples/leaks/README.md)). Cell checked indexing returns Optional rather than Zig's bounds trap. | Every illegal-behavior/optimization-mode contract, allocation failure, recursion and lifetime exits. Record deliberate ownership/safety differences; matching nonzero leak pins does not prove cleanup completion. |
@@ -93,16 +99,16 @@ restrictions and executable answer/diagnostic witnesses.
 | Vectors | 5 | Lane type/count, masks, shuffle/select/reduction and target legality. |
 | Errors | 2 | Error name identity and supported return-trace behavior. |
 | Comptime/reflection/type construction | 25 | Includes installed `Int`, `Pointer`, `Fn`, `Struct`, `Union`, `Enum` constructors; do not use an older builtin list. |
-| Functions/C ABI | 7 | Call modifiers, import/export identity and complete varargs ABI/lifetimes. |
+| Functions/C ABI | 8 | Call modifiers, import/export identity, deprecation annotations and complete varargs ABI/lifetimes. |
 | Atomics | 5 | Allowed orders and target atomic instructions/fallbacks. |
-| Debug/safety/codegen | 7 | Safety toggles, traps/panic, frame/return address restrictions and branch hints. |
+| Debug/safety/codegen | 8 | Safety toggles, traps/panic, frame/return address, value freezing, branch hints and cold-code controls. |
 | Target-specific | 6 | WASM memory operations and SPIR-V types/workgroup/workitem queries. |
 
 ## Standard-library families
 
-`stdlib_root_groups` covers all 92 public source-root declarations, including
-aliases. `stdlib_file_groups` covers all 564 hashed source files through their
-31 directory families. A file's disposition must eventually distinguish
+`stdlib_root_groups` covers all 87 public source-root declarations, including
+aliases. `stdlib_file_groups` covers all 555 hashed source files through their
+32 directory families. A file's disposition must eventually distinguish
 reachable public APIs, aliases, generated types, target implementations,
 private helpers and test support. Group coverage is not semantic reachability.
 
@@ -172,9 +178,14 @@ primitive; the Cell driver/build/package algorithms still must be Cell.
 | build-exe/build-lib/build-obj/test-obj | C-only executable build; other artifact interfaces absent. | Executable/static/shared library/object/test object outputs, linking/exports/debug info and native/cross ABI validation. |
 | test/run | C-target directory-program driver and temporary run recipe. | Language test discovery, failures/skips, modes/filtering, argument/exit forwarding and resource cleanup. |
 | ast-check/fmt/reduce | Parse/type/borrow check and AST dump; formatter/reducer absent. | Parse-only diagnostics, canonical formatting/idempotence and semantics preservation, minimized reproducer retaining its failure. |
-| translate-c/cc/c++ | Partial foreign C ABI/host backend invocation; corresponding user tools absent. | Translation/foreign type semantics, flags/inputs/errors and qualified foreign compiler/backend boundaries. |
+| cc/c++ | Partial foreign C ABI/host backend invocation. Equivalent user tools are absent. | Foreign type semantics, flags, inputs, errors and qualified foreign compiler/backend boundaries. |
 | ar/dlltool/lib/objcopy/objdump/ranlib/rc | Absent equivalent Cell tool interfaces. | Archive/import-library/resource/object transformations, formats, symbols, deterministic outputs and failure atomicity. |
 | env/help/cache-cat/std/libc/targets/version/zen | Help/version and development inventory; other user-facing interfaces incomplete or absent. | Toolchain/cache introspection, SDK/libc/target manifests, current documentation discovery and accurate capability reporting. |
+
+The installed language reference still documents C translation. In this
+snapshot `zig --help` omits `translate-c` and `zig translate-c --help` directs
+users to a separate package. Translation remains part of the language
+qualification scope, outside the installed command count.
 
 `--target=c|llvm|mlir` selects a backend today; it is not a Zig target triple.
 The AAPCS64 classifier cannot establish Linux/Windows or other CPU ABI support.
@@ -227,7 +238,7 @@ replace executable persistence, cancellation and editing evidence.
 Semantic reachability/type constraints and per-target conditions still need
 resolution across the installed stdlib and builtin APIs. Family partitions are
 discovery controls, not a substitute for operation-level qualification records.
-The full `comptime` interpreter, library algorithms, compiler migration,
+The rest of the `comptime` design (P01-P11), library algorithms, compiler migration,
 language tooling and native qualification remain unfinished. Existing approved
-code receipts and the [Proposed full comptime design](superpowers/specs/2026-10-08-full-comptime-interpreter-design.md)
+code receipts and the [full comptime design](superpowers/specs/2026-10-08-full-comptime-interpreter-design.md)
 are kept separate from this acceptance map.

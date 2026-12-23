@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: integer division by zero
+// A zero divisor found while compiling.
+fn divide(copy a: Int, copy b: Int) -> Int { return a / b }
+pub fn main() { let copy x = comptime divide(1, 0) }

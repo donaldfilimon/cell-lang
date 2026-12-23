@@ -1,0 +1,46 @@
+// Compare the entire 64-bit word across the C boundary in both directions.
+// EXPECT-OUTPUT: 42
+
+pub fn print_int(copy value: Int);
+pub fn host_extrema(copy minimum: Int64, copy maximum: UInt64, copy leading: UInt) -> Bool;
+
+pub fn low_word() -> Int { return -9223372036854775808 }
+pub fn high_word() -> UInt { return 18446744073709551615 }
+pub fn top_bit() -> UInt64 { return -(-9223372036854775808) }
+
+pub fn masks(copy value: UInt64) -> UInt64 {
+    return (0xffff_ffff_ffff_ffff & value) ^ (value & 0x8000_0000_0000_0000)
+}
+
+pub struct Endpoints {
+    copy lo: Int64,
+    copy hi: UInt64,
+}
+
+fn some_top(copy input: UInt64?) -> Bool {
+    return match input { Some(v) => v == high_word(), None => false }
+}
+
+fn check_payload(copy result: Result<UInt, Int64>) -> Bool {
+    return match result { Ok(n) => n == high_word(), Err(e) => e == low_word() }
+}
+
+pub fn main() {
+    let copy low = -9_223_372_036_854_775_808
+    var copy high: UInt64 = 0
+    high = 18_446_744_073_709_551_615
+    var owned pair: Endpoints = Endpoints { lo: -0x8000_0000_0000_0000, hi: 0xffff_ffff_ffff_ffff }
+    let copy initial = pair.lo == low && pair.hi == high
+    pair.hi = 9223372036854775808
+    let copy signed = match low { -9223372036854775808 => true, _ => false }
+    let copy whole = match high { 0xffff_ffff_ffff_ffff => true, _ => false }
+    let copy ok: Result<UInt, Int64> = Ok(18446744073709551615)
+    let copy err: Result<UInt, Int64> = Err(-9223372036854775808)
+    let copy opt: UInt64? = Some(18446744073709551615)
+    let copy external = host_extrema(copy -9223372036854775808, copy 18446744073709551615, copy -(-0x8000000000000000))
+    if initial && signed && whole && external && pair.hi == top_bit() && check_payload(ok) && check_payload(err) && some_top(opt) {
+        print_int(42)
+    } else {
+        print_int(0)
+    }
+}

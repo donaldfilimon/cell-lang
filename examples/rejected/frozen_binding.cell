@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: 'meta.instantiate' makes a run-time value from it
+// Making an owner is never implicit, whatever the binding asks for.
+fn make() -> [Int] { return [1, 2] }
+pub fn main() { let owned xs: [Int] = comptime make() }

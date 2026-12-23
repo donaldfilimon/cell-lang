@@ -30,16 +30,17 @@ const Claim = struct { entry: usize, signature: ?[]const u8 = null };
 
 pub fn decideSymbols(allocator: std.mem.Allocator, graph: *const load.Graph, writer: *Io.Writer) !Table {
     var entries: std.ArrayList(Entry) = .empty;
-    var claims: std.StringHashMapUnmanaged(Claim) = .empty;
+    var claims: std.hash_map.String(Claim) = .empty;
     defer claims.deinit(allocator);
     // The caller's arena owns result entries, spellings and ABI descriptions.
     for (graph.units, 0..) |unit, unit_index| {
+        if (unit.is_compiler) continue;
         for (unit.module.items, 0..) |item, item_index| {
             const name, const kind: Kind, const bodyless, const public = switch (item.kind) {
                 .fn_def => |f| .{ f.name, .function, f.body == null, f.is_public },
                 .struct_def => |s| .{ s.name, .structure, false, s.is_public },
                 .enum_def => |e| .{ e.name, .enumeration, false, e.is_public },
-                .use_decl => continue,
+                .const_def, .use_decl => continue,
             };
             const symbol = if (bodyless and eql(name, "assert") and item.kind.fn_def.params.len == 2)
                 "cell_assert_msg"
@@ -77,7 +78,7 @@ pub fn decideSymbols(allocator: std.mem.Allocator, graph: *const load.Graph, wri
     return .{ .entries = try entries.toOwnedSlice(allocator) };
 }
 
-fn claimSymbol(allocator: std.mem.Allocator, graph: *const load.Graph, writer: *Io.Writer, claims: *std.StringHashMapUnmanaged(Claim), entries: []const Entry, symbol: []const u8, claim: Claim) !void {
+fn claimSymbol(allocator: std.mem.Allocator, graph: *const load.Graph, writer: *Io.Writer, claims: *std.hash_map.String(Claim), entries: []const Entry, symbol: []const u8, claim: Claim) !void {
     if (claims.get(symbol)) |previous| {
         if (previous.signature != null and claim.signature != null and eql(previous.signature.?, claim.signature.?)) return;
         const current = entries[claim.entry];
@@ -258,7 +259,7 @@ test "C backend obeys explicit graph symbols and linkage while preserving standa
 /// functions (its static helpers live in a different translation unit).
 /// Preprocess with cc -E -P -x c; unsupported macro input fails closed.
 pub fn reserveRuntimeSymbols(allocator: std.mem.Allocator, graph: *const load.Graph, table: *const Table, header: []const u8, source: []const u8, writer: *Io.Writer) !void {
-    var reserved: std.StringHashMapUnmanaged(RuntimeClaim) = .empty;
+    var reserved: std.hash_map.String(RuntimeClaim) = .empty;
     defer reserved.deinit(allocator);
     collectRuntimeDeclarations(allocator, header, false, &reserved) catch |err| {
         if (err == error.UnsupportedRuntimeInterface) try writer.writeAll("runtime/cell_rt.h:1:1: error: unsupported preprocessed runtime interface; refusing symbol decisions\n");
@@ -361,7 +362,7 @@ fn balancedEnd(tokens: []const CToken, start: usize, open: []const u8, close: []
     return error.UnsupportedRuntimeInterface;
 }
 
-fn collectRuntimeDeclarations(allocator: std.mem.Allocator, input: []const u8, source: bool, reserved: *std.StringHashMapUnmanaged(RuntimeClaim)) !void {
+fn collectRuntimeDeclarations(allocator: std.mem.Allocator, input: []const u8, source: bool, reserved: *std.hash_map.String(RuntimeClaim)) !void {
     const tokens = try cTokens(allocator, input);
     var start: usize = 0;
     var i: usize = 0;
@@ -445,7 +446,7 @@ fn tokenContains(tokens: []const CToken, needle: []const u8) bool {
     return false;
 }
 
-fn reserveEnumMembers(allocator: std.mem.Allocator, tokens: []const CToken, reserved: *std.StringHashMapUnmanaged(RuntimeClaim)) !void {
+fn reserveEnumMembers(allocator: std.mem.Allocator, tokens: []const CToken, reserved: *std.hash_map.String(RuntimeClaim)) !void {
     var expect_name = true;
     var i: usize = 0;
     while (i < tokens.len) : (i += 1) {
@@ -459,7 +460,7 @@ fn reserveEnumMembers(allocator: std.mem.Allocator, tokens: []const CToken, rese
     }
 }
 
-fn reserveCFunction(allocator: std.mem.Allocator, declaration: []const CToken, index: usize, reserved: *std.StringHashMapUnmanaged(RuntimeClaim)) !void {
+fn reserveCFunction(allocator: std.mem.Allocator, declaration: []const CToken, index: usize, reserved: *std.hash_map.String(RuntimeClaim)) !void {
     const name = declaration[index].text;
     const end = try balancedEnd(declaration, index + 1, "(", ")");
     var out: Io.Writer.Allocating = .init(allocator);

@@ -17,6 +17,9 @@ Verified with a binary built by `~/.zvm/bin/zig build -Dswift=false`.
 | `examples/pairing/` | both `geometry.cell` and `geometry.body` must **pass** now that stem pairing is implemented | `geometry.body` failing means pairing regressed |
 | `examples/signatures/` | signature fixtures with no `main`: each must **pass** `cell check`, and gate stage 10 compares the declared signatures every backend emits for it against C's | a backend changed a calling convention, or a pinned disagreement closed |
 
+A rejected file may also carry `// EXPECT-ERROR: text`. The gate then requires
+that text in the output, so a file refused for another reason fails.
+
 ## Running the checks
 
 `tests/` is a separate directory of whole programs `cell test` runs; see
@@ -108,9 +111,8 @@ Turning a borrowed view into an owning `String` is a call to
 `cell_string_from_str`, which is a real runtime symbol (this paragraph used
 to say every such constructor was `static inline`; that is true of
 `cell_str_from_parts` and friends, not of this one). `hir.lower` inserts the
-call at each declared destination for both IR backends. Neither IR backend
-frees the result yet: `examples/leaks/README.md` records the pinned
-counts.
+call at each declared destination for both IR backends. The host and the
+caller now release all nine allocations. See [the measured leak counts](leaks/README.md).
 
 `optionals.cell` (prints 43), `results.cell` (prints 9) and
 `results_wide.cell` (prints -8999999983, a 64-bit error) run on all three
@@ -189,15 +191,18 @@ Run it rather than trusting a number here, including this paragraph's.
 `if` / `match` / blocks / struct and list literals lower to C, not placeholder
 comments.
 
-Still not implemented: loops other than `while`, generics, enum
-payloads, Unicode identifiers, hexadecimal floats, and raw / interpolated /
-multi-line strings. Hex / binary / octal integers, underscore separators,
-and exponent floats are implemented; see `silent_literals.cell`. Scalar
+Still not implemented: collection iteration, `for...else`/`while...else`,
+generics, enum payloads, Unicode identifiers, and raw / interpolated strings.
+`for name in start..end` over Int ranges, `while`, `loop`, labels, breaks and
+continues are implemented. Hex / binary / octal integers, underscore
+separators, exponent and hexadecimal floats, and Zig-style multiline strings
+are implemented; see `silent_literals.cell`, `hex_floats.cell`,
+`for_range.cell` and `multiline_strings.cell`. Scalar
 `Result<T, E>` constructs and matches on all three backends (`results.cell`,
 `results_wide.cell`). `arc` retain/release is implemented in the C backend, with the gaps
 `docs/OWNERSHIP.md` R11 names.
-Stem pairing and `while`/`break`/`continue` are implemented; `for` and `loop`
-are not.
+Stem pairing and `while`/`loop`/`break`/`continue`/`for`/labels are
+implemented; `defer` remains reserved.
 
 ## The top-level examples
 
@@ -206,6 +211,7 @@ are not.
 | `hello.cell` | the flagship: struct, enum, a function, a call |
 | `primitives.cell` | all sixteen primitives and their exact C mapping |
 | `widths.cell` | Int8/Int16/UInt8/UInt16/UInt32 arithmetic; prints 16 through C, LLVM and MLIR |
+| `wide_literals.cell` | Signed minimum and unsigned maximum in expressions, patterns and scalar payloads. The C caller in `wide_literals_host.c` compares all 64 bits on each backend. Expected output is 42. |
 | `expressions.cell` | operator precedence and left associativity |
 | `bindings.cell` | `let`, `var`, `let mut`, the optional type annotation |
 | `control_flow.cell` | `if` / `else` / `else if`, and block expressions |
@@ -228,6 +234,12 @@ are not.
 | `ir_index.cell` | every index reader and base form, lists from `ir_index_host.c`; prints 1838 through C, LLVM and MLIR (IR step (b), 2026-09-22) |
 | `ir_list_literal.cell` | all five scalar list writers, return, owned argument, reassignment and loop local; prints 15157 through all three backends (IR step (d), 2026-09-24) |
 | `ir_list_order.cell` | host-observed source-order, exactly-once element evaluation; prints 246 through all three backends |
+| `borrow_list_temp.cell` | Borrowed scalar-list calls, literals and indexes, with an early return and loop jumps in later arguments. The answer is 146 on C, LLVM and MLIR. |
+| `exclusive_aggregates.cell` | Whole String, scalar list and optional writes through exclusive addresses. The caller releases the replaced buffers and the output is 7320. |
+| `exclusive_replace.cell` | Repeated two-owner setters, an early return and a list growth operation. The output is 135 with six allocations and six frees on all backends. |
+| `exclusive_empty.cell` | Clearing and filling a list repeatedly, including a null initial header. The output is 705. |
+| `exclusive_spellings.cell` | Five ways to pass two exclusive arguments, including a keyword that overrides a sigil. The output is 42. |
+| `exclusive_guarded.cell` | One branch clears the list and returns. Later calls replace both buffers on opposite branches. All backends print 4127 and release all seven allocations. |
 | `early_return.cell` | an `if` branch or `match` arm that always leaves keeps its moves out of the code after it; prints 1124 through all three backends |
 | `results_wide.cell` | 16-byte per-pair Results with a 64-bit error; prints -8999999983 through all three backends |
 | `results_small.cell` | 8-byte and 2-byte per-pair Results crossing calls in one word; prints 7533 through all three backends |
@@ -282,6 +294,10 @@ Programs a conforming Cell implementation must reject. Each file declares
 R14 files are rejected, and so is call-site mismatch (R15) since `67529a9`:
 the parser now keeps the argument ownership prefix and borrowck compares it
 against the parameter.
+
+`exclusive_alias.cell` passes the same owner to both exclusive parameters of
+a setter. All three emit targets must reject the overlapping loans under R5
+and write no generated code.
 
 `owned_from_borrow.cell` carries R18, an `owned` binding initialized from a
 borrow, and it is one file rather than nine because the point is that the nine
@@ -435,6 +451,35 @@ EXPECT-OUTPUT declarations remain verbatim.
 `rejected/shift_count.cell` and `rejected/bitwise_float.cell` pin known invalid
 counts and noninteger operands. Dynamic invalid counts are exercised by the
 compiler/runtime tests and abort before performing a shift.
+
+`integer_overflow.cell` checks integer results exactly at each limit, and
+`float_nan.cell` checks every comparison against NaN, on all three backends.
+`float_literals.cell` checks that extreme float literals keep their value.
+
+`comptime_scalar.cell` runs functions while compiling and compares several
+answers with the same call at run time. `comptime_positions.cell` uses a
+constant in every value position. `modules/constants.cell` uses constants
+and functions of an imported module that way and prints `123`. The
+`rejected/comptime_*.cell`, `rejected/const_*.cell` and
+`rejected/meta_at_runtime.cell` files pin one refusal each, including the loop
+and call limits. `rejected/pattern_type.cell` pins a literal pattern whose type
+differs from the value it is compared with.
+
+`comptime_aggregates.cell` builds structs and optionals while compiling and
+reads and writes their fields. `comptime_recipes.cell` does so with strings and
+lists, which need `meta.instantiate` to become run-time values.
+`modules/frozen_values.cell` uses such constants from another module. The
+`rejected/frozen_*.cell` files pin each place that would need an owner and the
+nesting limit, `rejected/struct_field_twice.cell` a repeated field, and
+`leaks/frozen_owners.cell` that every owner made is freed.
+
+`comptime_params.cell` calls functions with `comptime` parameters: types,
+integers and enums as arguments, branches chosen by type, recursion that ends in
+a branch not taken, and owned strings passed through. `modules/templates.cell`
+does so across modules, with types the other module never imports. The
+`rejected/template_*.cell` files pin one refusal each. `declaration_order.cell`
+uses types above their declarations, which LLVM and MLIR refused until
+2026-12-23.
 
 `integer_division.cell` checks truncating `/` and dividend-signed `%` across
 signed, unsigned and narrow integers on all three backends.

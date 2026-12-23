@@ -1,5 +1,7 @@
 # FLOW-03: `loop` and Zig-style Loop Labels Implementation Plan
 
+**Status (2026-12-23):** Landed 2026-09-22 (`16fd34c`). Its checkboxes were never ticked; [FEATURES](../../FEATURES.md) has the current state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add `loop { }` (exactly `while true { }`) and Zig-style loop labels (`outer: while c { }`, `outer: loop { }`, `break :outer`, `continue :outer`) to Cell, lowered correctly on the C, LLVM and MLIR backends, with borrowck, drops and leak pins that account for a jump leaving several loops at once.
@@ -2740,7 +2742,7 @@ In the statements table, add directly after the `| Loops and \`break\` / \`conti
 In `docs/FEATURES.md`, replace the FLOW-03 row with:
 
 ```markdown
-| FLOW-03 for/loop/labels/defer | partial | partial | partial | partial | `loop` (exactly `while true`) and Zig-style labels (`outer: while`, `outer: loop`, `break :outer`, `continue :outer`) since 2026-09-22 on all three backends, resolved once in HIR; unknown and repeated labels refused by typecheck; R2.a asked of the target loop only. C releases every local a labelled jump leaves (leak fixtures `labelled_break`, `labelled_continue` pinned at 0); LLVM/MLIR free none (pins 3000 and 6000, part of the default-target flip criterion). `for` and `defer` stay reserved, deferred by ruling (D-F3, D-F4) | [loop](../examples/loop.cell), [labels](../examples/labels.cell), [unknown label](../examples/rejected/unknown_label.cell), [labelled continue move](../examples/rejected/labelled_continue_move.cell) | M4/M5 |
+| FLOW-03 for/loop/labels/defer | partial | partial | partial | partial | `loop` (exactly `while true`) and Zig-style labels (`outer: while`, `outer: loop`, `break :outer`, `continue :outer`) since 2026-09-22 on all three backends, resolved once in HIR; unknown and repeated labels refused by typecheck; R2.a asked of the target loop only. C releases every local a labelled jump leaves (leak fixtures `labelled_break`, `labelled_continue` pinned at 0); LLVM/MLIR free none (pins 3000 and 6000, part of the default-target flip criterion). `for` and `defer` stay reserved, deferred by ruling (D-F3, D-F4) | [loop](../../../examples/loop.cell), [labels](../../../examples/labels.cell), [unknown label](../../../examples/rejected/unknown_label.cell), [labelled continue move](../../../examples/rejected/labelled_continue_move.cell) | M4/M5 |
 ```
 
 In `docs/OWNERSHIP.md`, R2.a, replace the paragraph

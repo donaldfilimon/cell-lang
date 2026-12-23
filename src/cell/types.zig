@@ -20,6 +20,7 @@
 //! written `shared T` lowers to `T`.
 
 const std = @import("std");
+const ast = @import("ast.zig");
 const Io = std.Io;
 
 pub const Func = struct {
@@ -87,6 +88,22 @@ pub const Type = union(enum) {
             .int32, .uint32 => 32,
             .int, .uint => 64,
             else => null,
+        };
+    }
+
+    /// Apply the sign before testing the destination. This includes the
+    /// default Int width and the high half of UInt.
+    pub fn fitsInteger(self: Type, value: ast.IntegerLiteral) bool {
+        return switch (self) {
+            .int => std.math.cast(i64, value) != null,
+            .int8 => std.math.cast(i8, value) != null,
+            .int16 => std.math.cast(i16, value) != null,
+            .int32 => std.math.cast(i32, value) != null,
+            .uint => std.math.cast(u64, value) != null,
+            .uint8, .byte => std.math.cast(u8, value) != null,
+            .uint16 => std.math.cast(u16, value) != null,
+            .uint32 => std.math.cast(u32, value) != null,
+            else => false,
         };
     }
 

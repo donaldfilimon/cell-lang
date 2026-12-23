@@ -1,0 +1,4 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: field 'x' is set twice
+struct Point { x: Int }
+pub fn main() { let p = Point { x: 1, x: 2 } }

@@ -1,5 +1,7 @@
 # Owning `String` in `Ok` Implementation Plan
 
+**Status (2026-12-23):** Landed 2026-09-17 (`0719687` to `8a0abba`). Its checkboxes were never ticked; [FEATURES](../../FEATURES.md) has the current state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Let the C backend build, pass, match and release `Result<String, E>` for every scalar or enum `E`. `Ok(x)` moves `x`, `Ok(owned s)` consumes the Result only on the arm taken, and `Ok(shared s)` borrows it. A bare `Ok(s)` is refused.

@@ -1,0 +1,7 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: 'meta.instantiate' takes a compile-time value
+use std.meta
+pub fn main() {
+    let owned a = "cell"
+    let owned b = meta.instantiate(a)
+}

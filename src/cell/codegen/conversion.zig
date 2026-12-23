@@ -742,6 +742,16 @@ pub fn emitArgLike(self: *Generator, arg: *const ast.Expr, want: CType, indent: 
         try self.emitExpr(arg, indent);
         return;
     }
+    // A record that owns nothing and has no address of its own, such as a
+    // struct literal or a call result: copy it into a one-element array,
+    // which is addressable until the enclosing block ends. A record that owns
+    // memory stays refused by `cc`, since nothing here would release it.
+    if (want.pointer and !have.pointer and have.shape == .record and !try self.needsDrop(have)) {
+        try out.print("(({s}[]){{ ", .{have.text});
+        try self.emitExpr(arg, indent);
+        try out.writeAll(" })");
+        return;
+    }
     if (!want.pointer and have.pointer and want.shape == have.shape) {
         try out.writeAll("*");
         try self.emitExpr(arg, indent);

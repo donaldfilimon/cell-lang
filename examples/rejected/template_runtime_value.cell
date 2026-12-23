@@ -1,0 +1,12 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: is a runtime value and cannot be used at compile time
+// A `comptime` argument must be known while compiling.
+pub fn print_int(copy value: Int);
+
+fn f(comptime copy n: Int) -> Int { return n }
+
+fn main() {
+    let mut x = 1
+    x = 2
+    print_int(f(x))
+}

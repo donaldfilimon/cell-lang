@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: of type String owns memory
+struct Tag { owned name: String, size: Int }
+const TAG = Tag { name: "cell", size: 4 }
+pub fn main() { let owned n = TAG.name }

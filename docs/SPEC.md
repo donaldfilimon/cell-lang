@@ -20,7 +20,7 @@ source spans.
 Cell is a systems language that blends Rust ownership and algebraic data types,
 Swift value/reference clarity and ergonomics, and Zig explicit control with a
 C-ABI-first ethos. The toolchain is written in Zig
-`0.18.0-dev.1708+99ab0934a`. Its primary pipeline is `.cell -> HIR -> LLVM IR /
+`0.18.0-dev.1936+475c4cee8`. Its primary pipeline is `.cell -> HIR -> LLVM IR /
 MLIR` (ruled 2026-09-21); it also emits C, which today is the only backend that
 lowers the whole language and stays the default `--target` until every LLVM
 and MLIR leak pin in gate stage 7 reads 0, when the default flips to LLVM.
@@ -110,7 +110,7 @@ Everything tagged **implemented** was checked by building the compiler and
 running it:
 
 ```sh
-cd ~/dev/active/cell-lang
+cd ~/sources/repos/cell-lang
 ~/.zvm/bin/zig build -Dswift=false
 ./zig-out/bin/cell check <file>
 ./zig-out/bin/cell emit  <file>
@@ -249,7 +249,7 @@ ownership model and the C ABI are not up for negotiation. What has landed:
 | `switch` | `match` is implemented and lowers to C. In the other tree `kw_match` is declared but absent from its keyword map, so `match` does not even lex there, and its own README states "one construct, one keyword". Admitting `switch` also needs `\|x\|` captures, and `\|` is reserved here for pattern alternatives (2.10). |
 | `i32` / `f64` | Section 3.1 is normative and exhaustive. The largest known hole in the compiler is that an unrecognized type name silently becomes `void*`; the fix is an enumeration of known names, and doubling that enumeration for pure synonyms widens the hole for no expressiveness. |
 | `@import("std")` | Cell uses `use std.prelude` (8.4). The Zig `@import` spelling remains outside Cell syntax. |
-| `const Foo = struct { }` | A second item grammar for a meaning the existing one already expresses. The genuinely missing feature underneath it, a top-level `const` value binding, is worth having on its own and is not this. |
+| `const Foo = struct { }` | A second item grammar for a meaning the existing one already expresses. A top-level `const` value binding is a separate feature, implemented in 8.6. |
 | macros | The other implementation states outright that its expander is not hygienic. A construct that can invisibly introduce a binding can silently change which place a move kills, and the diagnostic would point into expanded source. That is not deferrable in a language whose claim is that ownership is checkable. |
 | `.bod` as a package manifest | Section 1.2 is normative: `.bod` is a body file. See below. |
 | error unions, `!T` and `E!T` | A second spelling of `Result<T, E>` (section 3.4). The other implementation lowers an error union to a tagged `{ok, code, value}` struct; `runtime/cell_rt.h` already defined `cell_result_t { bool ok; int32_t error_code; cell_value_t value; }` for `Result`, the same three fields and the same choice to narrow the error to an integer code; since ABI 2 (2026-09-17) the runtime carries each scalar pair in its own struct instead. Admitting both is a pure synonym, refused on the `i32`/`f64` grounds above. `Result<T, E>` parses and constructs since 2026-09-16 (`Ok`/`Err`, C backend; FEATURES TYPE-06). |
@@ -507,7 +507,7 @@ Unicode identifiers are **designed, not implemented**.
 
 **Status: implemented.**
 
-Twenty-three words are reserved and can never be used as identifiers:
+Twenty-five words are reserved and can never be used as identifiers:
 
 ```
 fn      let     var     mut     struct   enum
@@ -515,6 +515,7 @@ if      else    match   return  use      pub
 true    false
 owned   shared  exclusive  arc  copy
 Some    None    Ok      Err
+const   comptime
 ```
 
 The five ownership words are full keywords, not contextual ones. `arc` cannot
@@ -522,6 +523,9 @@ be a variable name.
 
 `Some`, `None`, `Ok` and `Err` are keywords since 2026-09-16 so that they can
 never collide with a user enum's variants (section 9).
+
+`comptime` was an ordinary name before 2026-12-23; using it as one now gives
+its own error.
 
 ### 2.5 Reserved for future use
 
@@ -535,7 +539,7 @@ to depend on using them as names:
 
 ```
 while   for     loop    break   continue  in
-impl    trait   where   type    const     static
+impl    trait   where   type    static
 self    Self    as      is      defer     async
 await   yield   import  export  extern    unsafe
 ```
@@ -586,45 +590,58 @@ and they cannot sit next to a prefix. A malformed separator or a prefix with
 no digits is an invalid integer literal, not a number plus an identifier.
 `1_000` is 1000; `0xFF_FF` is 65535; `1_` and `1__000` are errors.
 
-Integer literals are parsed into `i64` by `std.fmt.parseInt` with base 0, so
-the prefix selects the radix. A literal that does not fit is
-`error: invalid integer literal`. There is no arbitrary-precision literal
-type and no literal suffix.
+The prefix selects the radix. A single token can have a magnitude from
+zero through `18446744073709551615`. A larger token produces
+`error: invalid integer literal`. The checker applies all leading signs
+before checking the destination. This lets `-9223372036854775808` fit in
+`Int` and `0xffff_ffff_ffff_ffff` fit in `UInt`. A bare positive
+`9223372036854775808` exceeds the default `Int` range. The extra bit for
+the sign exists only inside the compiler. Runtime widths are unchanged.
 
-See [`examples/silent_literals.cell`](../examples/silent_literals.cell).
+See [radix examples](../examples/silent_literals.cell) and the
+[64-bit boundaries](../examples/wide_literals.cell).
 
 ### 2.7 Float literals
 
-**Status: implemented (decimal, with optional exponent).** Hexadecimal floats
-are **designed, not implemented**.
+**Status: implemented (decimal, with optional exponent; hexadecimal
+floats).**
 
 ```
-exponent       = ("e" | "E") ("+" | "-")? digit (digit | "_")*
-float_literal  = digit (digit | "_")* "." digit (digit | "_")* exponent?
-               | digit (digit | "_")* exponent
+decimal_exponent = ("e" | "E") ("+" | "-")? digit (digit | "_")*
+hex_exponent     = ("p" | "P") ("+" | "-")? digit (digit | "_")*
+float_literal    = digit (digit | "_")* "." digit (digit | "_")* decimal_exponent?
+                 | digit (digit | "_")* decimal_exponent
+                 | "0x" hex_digit (hex_digit | "_")* "." (hex_digit | "_")* hex_exponent?
+                 | "0x" hex_digit (hex_digit | "_")* hex_exponent
 ```
 
 A digit is required on both sides of the point. `1.` and `.5` are not float
 literals: `1.` lexes as `1` followed by `.`, and `.5` as `.` followed by `5`.
 `1e9`, `1E9`, `1.5e-3`, and `1.5e+3` are floats. `1e9` is not an Int.
 
-Hexadecimal floats (`0x1p1`, `0x1.0p1`) are refused as literals:
+Hexadecimal floats use the `0x` prefix, optional point fraction and optional
+`p`/`P` binary exponent (`0x1p1`, `0x1.8p+1`, `0x103.70`, `0x1_0p-1`).
+Parsing uses the pinned Zig float parser (`std.fmt.parseFloat`) for exact
+round-to-even f64 values; a missing exponent digit, trailing digit or invalid
+underscore placement is an error:
 
-> `error: hexadecimal floats are not implemented`
+> `error: invalid hexadecimal float literal`
 
-They must not silently become `0` or `1`. See
-[`examples/rejected/hex_float.cell`](../examples/rejected/hex_float.cell).
+A malformed form must not silently become `0` or `1`; see
+[`examples/rejected/hex_float.cell`](../examples/rejected/hex_float.cell) and
+[`examples/hex_floats.cell`](../examples/hex_floats.cell).
 
 Float literals are parsed into `f64`.
 
 ### 2.8 String literals
 
 **Status: implemented (lexing, simple escapes, byte and Unicode scalar
-escapes, and the unterminated diagnostic).** Multi-line, raw, and interpolated
-strings are **designed, not implemented**.
+escapes, unterminated diagnostic, and Zig-style multiline literals).** Raw and
+interpolated strings are **designed, not implemented**.
 
 ```
 string_literal = '"' character* '"'
+multiline_line = "\\" character* end_of_line
 ```
 
 The lexer skips the character after a backslash so that `\"` does not terminate
@@ -650,8 +667,18 @@ quote:
 
 > `error: unterminated string literal`
 
-Multi-line strings, raw strings, and interpolation are **designed, not
-implemented**.
+A multiline string literal starts a line token with `\\` after optional
+indentation and runs to the end of that line; the line terminator is not
+content. Whitespace before `\\` is indentation, and the line has no escapes:
+backslashes, quotes and spaces after `\\` are literal bytes. Consecutive lines
+are joined with one `\n` between adjacent lines and none after the last, so an
+empty `\\` line contributes an empty line and a two-line literal `\\a` /
+`\\b` is `"a\nb"`. CRLF line endings are accepted; a lone CR or a control byte
+other than newline makes the line invalid. Adjacent lines in expression or
+pattern position form one string value. `examples/multiline_strings.cell`
+checks the joined bytes on all three backends.
+
+Raw strings and interpolation are **designed, not implemented**.
 
 ### 2.9 Boolean literals
 
@@ -663,16 +690,19 @@ implemented**.
 
 ```
 ( ) { } [ ]   , : ; .
-->  =>  ?
+->  =>  ?  ..
 +  -  *  /  %
 =  ==  !=  <  <=  >  >=
 &  |  ^  ~  <<  >>  &&  ||  !
++=  -=  *=  /=  %=  &=  |=  ^=  <<=  >>=
 ```
 
-That is the complete lexical operator set. There is no `**`, no
-compound assignment `+=`, no `++`, no `::`, no `..`, and no `|` as a pattern
-alternative. A bare `|` is a bitwise expression operator; or-pattern grammar
-remains **designed, not implemented**.
+That is the complete lexical operator set. There is no `**`, no `++`, no
+`::`, and no `|` as a pattern alternative. `..` is a range separator in the
+`for` header only, not a general binary operator. A bare `|` is a bitwise
+expression operator; or-pattern grammar remains **designed, not implemented**.
+Compound assignment tokens parse as `target op= value`, desugared to
+`target = target op value` over the same binary operators.
 
 ### 2.11 Token spans
 
@@ -728,6 +758,18 @@ whether they are distinct *types* in the source language is **designed, not
 implemented**, because there is no type representation to distinguish them in.
 `Int8`, `Int16`, `UInt8`, `UInt16`, and `UInt32` are their own tags: `Int` is
 not `Int32`, and `UInt8` is not `Byte`.
+
+The checker applies the sign before testing an integer literal against its
+destination. `-128` fits `Int8`. Both `-129` and `128` are errors. Unsigned
+types and `Byte` reject negative values and accept `-0`. The same rules apply
+to typed bindings, assignments, call arguments, returns, record fields and
+the payloads of `Some`, `Ok` and `Err`. The token limit in section 2.6 still
+applies to every width, including `UInt64`. An integer literal without a
+destination has type `Int`. C, LLVM and MLIR support direct integer literals
+in typed bindings, call arguments, returns, assignments, struct initializers
+and field stores. For example, `return -128` in an `Int8` function produces
+an eight-bit value. A variable of type `Int` cannot be implicitly narrowed.
+This rule does not propagate the destination into arithmetic or match arms.
 
 `String` is a length-prefixed `cell_str_t`, matching `runtime/cell_rt.h`.
 Section 10.3 is the ABI table. A literal bound as `arc` is now boxed
@@ -1270,6 +1312,10 @@ applied to Bool and Int`, which is the specified outcome delivered by a type
 rule rather than a parser special case (see 0.5 and
 `examples/rejected/chained_comparison.cell`).
 
+A float comparison with a NaN operand is false, except `!=`, which is true:
+NaN is unequal to everything, itself included. All three backends agree since
+2026-12-23 (`examples/float_nan.cell`); before, LLVM and MLIR answered false.
+
 Codegen writes fully parenthesized C for every binary expression, so C's own
 precedence never changes the meaning of an emitted expression.
 
@@ -1309,11 +1355,25 @@ instruction; every other divisor goes through `cell_int_div` or
 `cell_int_rem`. Float `/` keeps IEEE 754 behavior and does not panic.
 `examples/integer_division.cell` checks these results on C, LLVM, and MLIR.
 
+Integer `+`, `-`, `*` and unary `-` are checked at the operand's own width. A
+result that type cannot represent panics with `integer addition`,
+`integer subtraction` or `integer multiplication: result out of range`, on
+every backend and at every optimization level. Negation is `0 - x`, so negating
+a signed minimum or any nonzero unsigned value panics. Operands are evaluated
+once, left before right. Arithmetic on two literals whose exact result fits
+lowers natively; everything else calls `cell_int_add`, `cell_int_sub` or
+`cell_int_mul`. Before 2026-12-23 overflow was undefined in the emitted C and
+LLVM IR, and MLIR wrapped. `examples/integer_overflow.cell` checks results at
+the limits; the gate's `overflow aborts` cases check one step past them.
+Wrapping and saturating forms do not exist yet. Float arithmetic is unchecked.
+
 ### 5.2 Not in the grammar
 
 **Status: designed, not implemented.** Assignment is a statement, not an
-expression, so there is no assignment operator level. There is no ternary, no
-range, no `as` cast, no null-coalescing, and no pipeline operator.
+expression, so there is no assignment operator level. There is no ternary,
+no general range expression, no `as` cast, no null-coalescing, and no
+pipeline operator. `..` is accepted only between the two endpoints of a
+`for` header.
 
 ---
 
@@ -1396,7 +1456,7 @@ places and produce different C, so there is no single coherent meaning to pick.
 **Status: `-`, `!`, and integer `~` implemented. Reference operators parsed, then collapsed.**
 
 ```cell
--x            // negation
+-x            // negation; integers panic on overflow, see 5.1
 !x            // logical not
 ~x            // fixed-width integer complement
 &x            // shared borrow
@@ -1533,6 +1593,113 @@ let copy c: Byte? = xs[i]
   (`examples/ir_index.cell`). An `arc` base and an owned `String` temporary
   base (`mk()[0]`) stay refused in every backend.
 
+### 6.12 Compile-time expressions
+
+**Status: implemented for scalars, payload-free enums, `String`, structs, lists,
+optionals and `Result`.**
+
+```cell
+let copy total: Int = comptime fib(10)
+let copy next = comptime {
+    var n = 1
+    while n < 100 { n = n * 2 }
+    n
+}
+```
+
+`comptime` runs its operand inside the compiler and leaves only the answer in
+the program. Before a block it takes just that block; otherwise it takes the
+rest of the expression, so `comptime a + b` is `comptime (a + b)`.
+
+- It runs ordinary Cell functions, including recursion, loops and `match`, with
+  the same integer widths, float rounding and evaluation order as run time.
+  A `Float32` result is rounded at each step.
+- What panics at run time (overflow, a zero divisor, a bad shift count, a
+  `match` with no arm for the value) is a compile error here.
+- It may use module constants and its own locals. A run-time value or a
+  function without a body is refused.
+- `return`, `break` and `continue` may not leave the expression. Inside one,
+  a jump may leave an initializer or an assigned value, but not an operand.
+- The ownership rules hold inside it as they do at run time.
+- `comptime let NAME = value` names a compile-time value for the rest of its
+  block. It cannot change, and `comptime var` is refused; use a `var` inside a
+  `comptime { }` block.
+- Inside an evaluation an `exclusive` struct or `String` argument is written back
+  when the call returns. Binding an exclusive borrow of one to a name, comparing
+  two structs and a struct with an `arc` field are refused.
+
+**Values that own memory.** A compile-time `String` or list, or a struct,
+optional or `Result` that contains one, is a recipe with no owner. Wherever a
+value would need one (a binding, an argument, `return`, a field, a list element
+or the tail of a branch) it is refused until the program asks:
+
+```cell
+use std.meta
+const PRIMES = [2, 3, 5, 7]
+
+let owned mine = meta.instantiate(PRIMES)   // a new list on every call
+let copy third = PRIMES[2]                  // reading a part needs no owner
+```
+
+- `meta.instantiate(x)` takes a constant, a `comptime let` name, a `comptime`
+  expression, or a field or element of one, and nothing else.
+- A field or element is read while compiling, so the index must be known then. A
+  part that itself owns memory is again a recipe.
+- `None`, `[]`, `Ok` and `Err` need a declared type to become a value.
+- A value nested more than 64 structs, lists or wrappers deep cannot become a
+  run-time value.
+- A struct literal may set each field once.
+- A value without memory of its own, such as a struct of integers, is used
+  directly. Neither kind has an address.
+
+Each `comptime` expression or constant is one request with its own limits: 1000
+loop iterations after the first ones, 1,000,000 operations, 256 calls in
+progress, 4096 nested expressions and 64 MiB. Exceeding one is an error that
+names the limit and shows the calls that led there. Only the loop limit can be
+raised, from inside the request, with `use std.meta` and
+`meta.set_eval_branch_quota(n)`. Functions in `std.meta` exist only at compile
+time.
+
+### 6.13 Compile-time parameters
+
+**Status: implemented for `Type`, integers, floats, `Bool` and payload-free
+enums. Strings and aggregates are refused as `comptime` arguments.**
+
+```cell
+fn identity(comptime copy T: Type, owned value: T) -> T { return value }
+
+fn power(comptime copy n: Int, copy base: Int) -> Int {
+    if n == 0 { return 1 }
+    return base * power(n - 1, base)
+}
+
+let copy a = identity(Int, 42)
+let copy b = power(3, a)
+```
+
+A parameter marked `comptime` takes its argument while compiling and does not
+exist at run time. Later parameters and the return type may name an earlier
+`Type` parameter. Arguments are always written; nothing is inferred.
+
+- The argument for a `Type` parameter is a type name, `module.Name` or `[T]`.
+  Any other `comptime` argument is evaluated as if `comptime` stood before it,
+  so a run-time value is refused.
+- Each distinct list of arguments gives one instance: an ordinary function that
+  is type-checked, borrow-checked and compiled by itself. An error in one is
+  reported in the function, with a note at the call that first needed it. A
+  function nobody calls has only its parameter names checked.
+- Inside an instance `==` and `!=` compare types. An `if` or `match` whose
+  condition uses only literals, constants, `comptime` parameters, operators and
+  `comptime` expressions keeps just the branch it selects. The others are not
+  checked, so they may use operations the type does not have, and recursion may
+  end there.
+- One instance may lead to 256 more in a chain, and checking one module may
+  make 10,000.
+- Such a function can only be called: it is not a value, `main` cannot be one,
+  and it needs a body. In a `.cell`/`.body` pair both halves must mark the same
+  parameters `comptime`; their names may differ.
+- `Type` is not a run-time type and cannot be returned.
+
 ---
 
 ## 7. Statements
@@ -1640,8 +1807,11 @@ behaviors worth stating precisely:
    Section 12 tags block scoping as implemented.
 
 There is no check that the target is assignable at all: assigning to a literal
-or a call result is accepted and emits nonsense C. Compound assignment (`+=`)
-and indexed assignment (`a[0] = x`) are **designed, not implemented**.
+or a call result is accepted and emits nonsense C. Compound assignment
+(`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`) is implemented
+as a parser desugaring to `target = target op value` through the ordinary
+binary-expression rules and the same single-assignment path; indexed
+assignment (`a[0] = x`) is **designed, not implemented**.
 
 ### 7.4 `return`
 
@@ -1669,13 +1839,14 @@ unused-result diagnostic, which is half of the `while` trap in section 2.5.
 
 ### 7.6 Loops
 
-**Status: implemented (`while`, and `loop` since 2026-09-22). `for` is
-designed, not implemented, and deferred by ruling (D-F4).**
+**Status: implemented (`while`, `loop` since 2026-09-22, and Int range `for`
+since 2026-12-22). `defer` is designed and deferred by ruling (D-F4).**
 
 ```
-loop_stmt  = [ label ":" ] ( while_stmt | loop )
+loop_stmt  = [ label ":" ] ( while_stmt | loop | for_stmt )
 while_stmt = "while" expr_no_struct_lit block
 loop       = "loop" block
+for_stmt   = "for" ident "in" expr ".." expr_no_struct_lit block
 ```
 
 `loop { B }` means exactly `while true { B }` (ruled 2026-09-21, D-F1). It is
@@ -1706,11 +1877,19 @@ a value from its branches; a loop produces nothing, and modelling it as an
 expression would force a unit value. `()` is a return type only (section 3.5);
 unit values are not first-class.
 
-`for` and iteration over a collection remain designed. There is no
-iteration protocol and no range value, so `for` needs both before it needs
-syntax. (Postfix indexing `a[i]` exists since 2026-09-17, section 6.11, on
-all three backends since 2026-09-22; this sentence used to say there was no
-indexing operator.)
+`for name in start..end { B }` is a statement over `Int` range endpoints. It
+parses as a scoped block expression that evaluates `start` once into a hidden
+mutable counter and `end` once into a hidden immutable end value, then runs
+an ordinary `while counter < end` whose body starts with an immutable `copy`
+binding of the user's name and advances the hidden counter once before the
+user body. Consequently the loop variable is immutable, an empty or descending
+range runs zero times, `continue` reaches the next iteration with the counter
+already advanced, and `break`/labels reuse the existing loop lowering on all
+three backends. Hidden names are synthetic and collision-free per parse. The
+range endpoints must be comparable `Int`-like values; other types fail the
+ordinary `<` type rule. There is no collection iteration protocol, no `for`
+capture syntax, and no `for...else` yet; `defer` remains reserved.
+`examples/for_range.cell` prints 24 on C, LLVM and MLIR.
 
 **Loops interact with ownership, and that interaction is a rule, not a
 detail.** See `docs/OWNERSHIP.md` R2.a: a place declared outside a loop and
@@ -1732,8 +1911,9 @@ label         = ident
 ```
 
 A plain `break` or `continue` applies to the innermost enclosing loop. A loop
-may carry a label, written Zig's way before `while` or `loop`
-(`outer: while c { }`, `outer: loop { }`), and `break :outer` /
+may carry a label, written Zig's way before `while`, `loop` or `for`
+(`outer: while c { }`, `outer: loop { }`, `outer: for i in a..b { }`), and
+`break :outer` /
 `continue :outer` then apply to the innermost enclosing loop with that label,
 from any depth inside it. `examples/labels.cell` prints 227 through all three
 backends. Using either jump outside a loop, naming a label no enclosing loop
@@ -1797,7 +1977,7 @@ rule. Every item carries a span, which `cell dump` prints.
 ```
 fn_item = ["pub"] "fn" ident "(" [params] ")" ["->" type] (block | ";")
 params  = param ("," param)*
-param   = [ownership] ident ":" type
+param   = ["comptime"] [ownership] ident ":" type
 ```
 
 ```cell
@@ -1846,32 +2026,29 @@ no visibility on individual fields.
 
 ### 8.3 Enums
 
-**Status: implemented (C enum emission). Payloads: designed, not implemented.**
+**Status: implemented (int32 typedef plus explicit constants; explicit
+discriminants since 2026-12-22). Payloads: designed, not implemented.**
 
 ```
-enum_item = ["pub"] "enum" ident "{" ident ("," ident)* [","] "}"
+enum_item = ["pub"] "enum" ident "{" variant* "}"
+variant   = ident ["=" ["-"] int]
 ```
 
 ```cell
 pub enum Color { Red, Green, Blue }
+pub enum Code { Zero = 0, Ten = 10, Eleven, Neg = -2, Next }
 ```
 
-Emits `typedef enum cell_Color { cell_Color_Red, ... } cell_Color;`.
-
-Two gaps:
-
-- **Variants cannot carry data.** Measured: `enum Opt { None, Some(Int) }` is a
-  parse error at `(`. `EnumDef.variants` is `[][]const u8`, a list of bare
-  names, so the AST cannot represent a payload at all. Since algebraic data
-  types are one of the three things Cell claims to take from Rust, this is the
-  second largest gap after iteration, and it is the reason match patterns have
-  no subpatterns (section 9).
-- **The emitted width is wrong.** `runtime/cell_rt.h` requires a payload-free
-  enum to lower to a distinct integer type of width `int32_t`; a bare
-  `typedef enum` has implementation-defined width. An explicit integer typedef
-  plus constants is **designed, not implemented**.
-
-Explicit discriminant values are also **designed, not implemented**.
+Each enum emits an explicit `typedef int32_t cell_Color;` and constants
+`cell_Color_Red` etc. Implicit values start at 0 and increment by one; an
+explicit integer discriminant sets that variant's value and the next implicit
+value continues from it. Explicit values must be integer literals in Int32
+range; any other expression is a parse error. The checker also refuses an
+implicit value past the Int32 range (`A = 2147483647, B`) and two variants
+with the same value (`A = 1, B = 1`, or `A = 1, B = 0, C`). Variants still
+cannot carry data; `EnumDef.variants` is a list of bare names plus an optional parallel
+`explicit_values` slice, and match patterns still have no payload subpatterns
+(section 9).
 
 ### 8.4 `use` declarations
 
@@ -1897,7 +2074,7 @@ module qualifiers are refused; distinct non-entry units sharing one leaf
 module name are refused across the graph so nominal identities stay distinct.
 
 `std.<path>` resolves only through the CLI's embedded standard-module table;
-currently only `std.prelude` is provided. A disk `std/` directory cannot shadow
+currently `std.prelude` and the compile-time `std.meta` (6.12) are provided. A disk `std/` directory cannot shadow
 it. `std` alone and unavailable standard modules are errors.
 
 Only directly imported exports are visible. `use lib.geo` binds the qualifier
@@ -1931,6 +2108,23 @@ C ABI linkage. A paired public interface declaration preserves its public
 visibility when the body definition omits `pub`. Only the entry's `main`
 creates the process entry wrapper; an imported `main` is an ordinary qualified
 function.
+
+### 8.6 Constants
+
+**Status: implemented for every type that `comptime` can produce (6.12).**
+
+```cell
+const BASE: Int = 10
+pub const LIMIT = BASE * 5
+```
+
+A module constant is evaluated at compile time under the rules of section
+6.12. Its type may be left out, and constants may use each other in any order
+but not in a circle. Every use, including `module.NAME` for a `pub` constant,
+becomes the value itself, so a constant has no address, no storage and no
+symbol of its own in the C ABI. A constant that owns memory follows the recipe
+rule of 6.12. Assigning to one, or passing it as `exclusive`, is refused.
+Constants share a namespace with functions, and a local name hides one.
 
 ---
 
@@ -2026,6 +2220,12 @@ resolver should replace:
 A negative numeric pattern is folded in the parser (`-1` becomes the literal
 `-1`) because a pattern is not an expression and cannot hold a unary operator.
 
+When matching an integer, every integer pattern must fit the scrutinee's
+type under the signed literal rules of section 3.1. This check includes
+guarded arms. For example, `255` matches a `UInt8` value of 255. A pattern of
+`-1` is a check error even if its guard would return false. A pattern of
+`-0` matches zero.
+
 ### 9.2 What is missing
 
 **Designed, not implemented:**
@@ -2038,8 +2238,8 @@ A negative numeric pattern is folded in the parser (`-1` becomes the literal
 - **Guards on binding patterns** (`if cond` after a binding). Other scalar
   pattern guards are implemented as described in section 9.0.
 - **Range patterns.**
-- **Exhaustiveness checking.** Nothing verifies that the arms cover the
-  scrutinee's type or that a `_` arm exists. Nothing warns about an unreachable
+- **Exhaustiveness checking.** A literal pattern must have the scrutinee's
+  type, but nothing verifies that the arms cover it or that a `_` arm exists. Nothing warns about an unreachable
   arm. This needs a type representation.
 - **Binding ownership.** A binding pattern should take the scrutinee's
   ownership, so matching on an `owned` value moves it into the arm
@@ -2304,8 +2504,8 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | ASCII identifiers | implemented |
 | `_` reserved as a wildcard outside patterns | designed, not implemented |
 | Unicode identifiers | designed, not implemented |
-| Keywords (43 in the lexer's table) | implemented |
-| Reserved words that are lexed and NOT implemented (`for`, `async`, `await`, `defer`, `impl`, `trait`, ...) | designed, not implemented |
+| Keywords (44 in the lexer's table) | implemented |
+| Reserved words that are lexed and NOT implemented (`async`, `await`, `defer`, `impl`, `trait`, ...) | designed, not implemented |
 | `loop` | implemented 2026-09-22: parses as `while true` (7.6) |
 | `while` | implemented: it was in this row as a reserved word long after loops landed |
 | Decimal integer literal | implemented |
@@ -2401,6 +2601,9 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | Block expression lowering | implemented |
 | Block expression typing (tail expression is the value; `if` branches must agree) | implemented 2026-09-15 |
 | Indexing `a[i]` | implemented for `String` and `[Byte]` as `Byte?`, and for `[Int]`/`[Int32]`/`[Float]`/`[Bool]` as the element's optional (C, 2026-09-17; LLVM and MLIR since 2026-09-22, IR step (b), calling the same runtime readers); `[String]`, an `arc` base and indexed assignment refused |
+| `comptime expr`, `comptime { }` and `comptime let` | implemented for scalars, enums, `String`, structs, lists, optionals and `Result` (6.12) |
+| `meta.instantiate` | implemented; required wherever a compile-time value needs an owner (6.12) |
+| `comptime` parameters and `Type` | implemented; no argument inference (6.13) |
 
 ### Statements
 
@@ -2424,7 +2627,7 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | Return-type checking | implemented |
 | Expression statement | implemented |
 | Unused-result diagnostic | designed, not implemented |
-| Loops and `break` / `continue` | implemented: `while`, `loop`, `break`, `continue` and labels on all three backends (FEATURES.md FLOW-02/FLOW-03); `for` remains reserved |
+| Loops and `break` / `continue` | implemented: `while`, `loop`, Int range `for`, `break`, `continue` and labels on all three backends (FEATURES.md FLOW-02/FLOW-03); collection iteration is absent |
 | `loop`, loop labels, `break :label` / `continue :label` | implemented 2026-09-22 on all three backends (7.6, 7.7) |
 
 ### Items
@@ -2445,6 +2648,7 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | `pub` recorded and marked in output | implemented |
 | Visibility enforcement and internal linkage | implemented on C, LLVM, and MLIR |
 | Item spans, printed by `cell dump` | implemented |
+| Module `const` | implemented for scalars and payload-free enums (8.6) |
 
 ### Patterns
 
@@ -2512,16 +2716,18 @@ implemented grammar, not the specified one.
 ```ebnf
 module     = item* EOF ;
 
-item       = [ "pub" ] ( fn_item | struct_item | enum_item ) | use_item ;
+item       = [ "pub" ] ( fn_item | struct_item | enum_item | const_item ) | use_item ;
 
 fn_item    = "fn" ident "(" [ param { "," param } ] ")" [ "->" type ]
              ( "{" stmt* "}" | [ ";" ] ) ;
-param      = [ ownership ] ident ":" type ;
+param      = [ "comptime" ] [ ownership ] ident ":" type ;
 
 struct_item = "struct" ident "{" { field } "}" ;
 field       = [ ownership ] ident ":" type [ "," ] [ ";" ] ;
 
 enum_item   = "enum" ident "{" { ident [ "," ] } "}" ;
+
+const_item  = "const" [ ownership ] ident [ ":" type ] "=" expr [ ";" ] ;
 
 use_item    = "use" path [ ";" ] ;
 path        = ident { "." ident } ;
@@ -2533,7 +2739,7 @@ type       = "[" type "]"
            | ident [ "." ident ] [ "?" ] ;
 
 stmt       = let_stmt | return_stmt | assign_or_expr_stmt ;
-let_stmt   = ( "let" | "var" ) [ "mut" ] [ ownership ] ident
+let_stmt   = ( "let" | "var" | "comptime" "let" ) [ "mut" ] [ ownership ] ident
              [ ":" type ] [ "=" expr ] [ ";" ] ;
 return_stmt = "return" [ expr ] [ ";" ] ;
 assign_or_expr_stmt = expr [ "=" expr ] [ ";" ] ;
@@ -2559,6 +2765,7 @@ primary    = [ ownership ] unary            (* the ownership is discarded *)
            | "(" expr ")"
            | "[" [ expr { "," expr } ] "]"
            | "{" stmt* "}"
+           | "comptime" ( "{" stmt* "}" | expr )
            | if_expr
            | match_expr ;
 

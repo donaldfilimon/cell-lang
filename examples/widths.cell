@@ -2,10 +2,9 @@
 // Scalar only. UInt8 is not Byte: they share a C type and are not compatible.
 //
 // Status: parses, passes `cell check`, and C, LLVM and MLIR compile, link and
-// run, printing 16. Untyped integer literals take the declared width at a
-// `let` and at a call argument (the two positions this file uses). A literal
-// in return position, a match arm, an assignment, or a struct field is still
-// typed Int and the IR backends refuse the width mismatch rather than convert.
+// run, printing 16. Check the declared width of direct literals at a typed
+// binding, a call, a return, a local store, a field initializer and a field
+// store. Signed and unsigned bounds must survive emission without a cast.
 // EXPECT-OUTPUT: 16
 
 pub fn print_int(copy value: Int);
@@ -30,6 +29,42 @@ pub fn addu32(copy a: UInt32, copy b: UInt32) -> UInt32 {
     return a + b
 }
 
+fn unexpected_guard() -> Bool {
+    print_int(777)
+    return true
+}
+
+pub struct Limits {
+    copy floor: Int8,
+    copy ceiling: UInt32,
+}
+
+fn minimum() -> Int8 { return -128 }
+fn maximum() -> UInt32 { return -(-4294967295) }
+
+// A primitive parameter has its own value even in exclusive mode.
+fn reset_local(exclusive n: UInt32) -> Bool {
+    n = -0
+    let copy zero: UInt32 = 0
+    return n == zero
+}
+
+fn direct_slots() -> Bool {
+    let copy low: Int8 = -128
+    let copy high: UInt32 = 4294967295
+    var copy value: UInt32 = 0
+    value = 4294967295
+    var owned limits: Limits = Limits { ceiling: 4294967295, floor: -128 }
+    let copy first = limits.floor == low && limits.ceiling == high
+    limits.floor = 127
+    limits.ceiling = -0
+    let copy reset: UInt32 = 0
+    let copy top: Int8 = 127
+    let copy local = reset_local(exclusive value)
+    let copy bounds = minimum() == low && maximum() == high
+    return first && bounds && local && value == high && limits.floor == top && limits.ceiling == reset
+}
+
 pub fn main() {
     let copy a: Int8 = add8(copy 1, copy 2)
     let copy b: Int16 = add16(copy 3, copy 4)
@@ -40,8 +75,18 @@ pub fn main() {
     let copy want_b: Int16 = 7
     let copy want_c: UInt8 = 2
     let copy want_d: UInt16 = 4
-    let copy want_e: UInt32 = 16
-    if a == want_a && b == want_b && c == want_c && d == want_d && e == want_e {
+    // Nested signs must stay separate operators in C and fit as a whole.
+    let copy want_e: UInt32 = -(-16)
+    // Integer patterns use the width and sign of the matched value.
+    let copy low: Int8 = -128
+    let copy high: UInt8 = 255
+    let copy signed_ok = match low { -128 => true, _ => false }
+    let copy unsigned_ok = match high {
+        -0 if unexpected_guard() => false,
+        255 => true,
+        _ => false,
+    }
+    if signed_ok && unsigned_ok && direct_slots() && a == want_a && b == want_b && c == want_c && d == want_d && e == want_e {
         print_int(16)
     } else {
         print_int(0)

@@ -122,7 +122,7 @@ pub fn emitModule(self: *Generator, module: *const ast.Module) EmitError!void {
 /// compiles and `cc` reports the cycle either way. The point of the
 /// `visiting` arm is termination, not ordering.
 pub fn emitStructsInDependencyOrder(self: *Generator, module: *const ast.Module) EmitError!void {
-    var state: std.StringHashMapUnmanaged(StructEmitState) = .empty;
+    var state: std.hash_map.String(StructEmitState) = .empty;
     for (module.items) |item| {
         if (item.kind == .struct_def) {
             try state.put(self.arena, item.kind.struct_def.name, .unvisited);
@@ -138,7 +138,7 @@ pub fn emitStructAfterDeps(
     self: *Generator,
     module: *const ast.Module,
     s: ast.StructDef,
-    state: *std.StringHashMapUnmanaged(StructEmitState),
+    state: *std.hash_map.String(StructEmitState),
 ) EmitError!void {
     switch (state.get(s.name) orelse .unvisited) {
         .emitted, .visiting => return, // already done, or a cycle: see the doc comment
@@ -154,7 +154,7 @@ pub fn emitDepsOfType(
     self: *Generator,
     module: *const ast.Module,
     ty: *const ast.TypeExpr,
-    state: *std.StringHashMapUnmanaged(StructEmitState),
+    state: *std.hash_map.String(StructEmitState),
 ) EmitError!void {
     switch (ty.*) {
         .name => |n| {
@@ -280,7 +280,7 @@ pub fn emitEnum(self: *Generator, e: ast.EnumDef) EmitError!void {
     }
     try out.writeAll("enum {\n");
     for (e.variants, 0..) |v, i| {
-        try out.print("  {s}_{s} = {d},\n", .{ symbol, v, i });
+        try out.print("  {s}_{s} = {d},\n", .{ symbol, v, e.variantValue(i) });
     }
     try out.writeAll("};\n\n");
 }

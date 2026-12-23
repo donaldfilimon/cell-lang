@@ -1,0 +1,19 @@
+// EXPECT-OUTPUT-ESCAPED: 9\n1
+// Types may be used above their declarations.
+pub fn print_int(copy value: Int);
+
+fn make(copy n: Int) -> Outer {
+    return Outer { inner: Inner { z: n }, kind: Kind.B }
+}
+
+fn main() {
+    let o = make(9)
+    print_int(o.inner.z)
+    if o.kind == Kind.B {
+        print_int(1)
+    }
+}
+
+struct Outer { inner: Inner, kind: Kind }
+struct Inner { z: Int }
+enum Kind { A, B }

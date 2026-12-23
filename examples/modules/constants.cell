@@ -1,0 +1,13 @@
+// Imported constants, imported functions run while compiling, and an imported
+// enum constant matched by its own variants.
+// EXPECT-OUTPUT: 123
+use tuning
+use std.prelude
+const BASE = tuning.RATE + 1
+fn name(copy mode: tuning.Mode) -> Int {
+    return match mode { Fast => 10, Slow => 20 }
+}
+pub fn main() {
+    let copy total = comptime tuning.scale(5) + BASE
+    prelude.print_int(tuning.rate() + total + comptime name(tuning.DEFAULT))
+}

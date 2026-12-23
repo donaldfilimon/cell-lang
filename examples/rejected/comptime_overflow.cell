@@ -1,0 +1,6 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: result out of range for Int8
+// What panics at run time is an error at compile time.
+fn sum(copy a: Int8, copy b: Int8) -> Int8 { return a + b }
+const BIG: Int8 = sum(100, 100)
+pub fn main() { }
