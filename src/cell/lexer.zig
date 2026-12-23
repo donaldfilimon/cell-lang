@@ -37,6 +37,16 @@ pub const TokenKind = enum {
     amp_amp, // &&
     pipe_pipe, // ||
     bang,
+    plus_eq, // +=
+    minus_eq, // -=
+    star_eq, // *=
+    slash_eq, // /=
+    percent_eq, // %=
+    amp_eq, // &=
+    pipe_eq, // |=
+    caret_eq, // ^=
+    shl_eq, // <<=
+    shr_eq, // >>=
     // keywords
     kw_fn,
     kw_let,
@@ -197,6 +207,58 @@ pub const Lexer = struct {
             self.advance();
             self.advance();
             return self.make(.pipe_pipe, start, line, column);
+        }
+        if (c == '+' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.plus_eq, start, line, column);
+        }
+        if (c == '-' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.minus_eq, start, line, column);
+        }
+        if (c == '*' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.star_eq, start, line, column);
+        }
+        if (c == '/' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.slash_eq, start, line, column);
+        }
+        if (c == '%' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.percent_eq, start, line, column);
+        }
+        if (c == '&' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.amp_eq, start, line, column);
+        }
+        if (c == '|' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.pipe_eq, start, line, column);
+        }
+        if (c == '^' and self.peek(1) == '=') {
+            self.advance();
+            self.advance();
+            return self.make(.caret_eq, start, line, column);
+        }
+        if (c == '<' and self.peek(1) == '<' and self.peek(2) == '=') {
+            self.advance();
+            self.advance();
+            self.advance();
+            return self.make(.shl_eq, start, line, column);
+        }
+        if (c == '>' and self.peek(1) == '>' and self.peek(2) == '=') {
+            self.advance();
+            self.advance();
+            self.advance();
+            return self.make(.shr_eq, start, line, column);
         }
 
         if ((c == '<' and self.peek(1) == '<') or (c == '>' and self.peek(1) == '>')) {
@@ -563,6 +625,28 @@ fn underscoresOk(lexeme: []const u8) bool {
         if (!isDigitInRadix(lexeme[i - 1], radix) or !isDigitInRadix(lexeme[i + 1], radix)) return false;
     }
     return true;
+}
+
+test "compound assignment operators lex as one token" {
+    const cases = [_]struct { src: []const u8, kind: TokenKind }{
+        .{ .src = "+=", .kind = .plus_eq },
+        .{ .src = "-=", .kind = .minus_eq },
+        .{ .src = "*=", .kind = .star_eq },
+        .{ .src = "/=", .kind = .slash_eq },
+        .{ .src = "%=", .kind = .percent_eq },
+        .{ .src = "&=", .kind = .amp_eq },
+        .{ .src = "|=", .kind = .pipe_eq },
+        .{ .src = "^=", .kind = .caret_eq },
+        .{ .src = "<<=", .kind = .shl_eq },
+        .{ .src = ">>=", .kind = .shr_eq },
+    };
+    for (cases) |case| {
+        var lex = Lexer.init(case.src, "t.cell");
+        var toks = try lex.tokenizeAll(std.testing.allocator);
+        defer toks.deinit(std.testing.allocator);
+        try std.testing.expectEqual(case.kind, toks.items[0].kind);
+        try std.testing.expectEqualStrings(case.src, toks.items[0].lexeme);
+    }
 }
 
 test "lex hello" {

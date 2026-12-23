@@ -671,12 +671,14 @@ implemented**.
 +  -  *  /  %
 =  ==  !=  <  <=  >  >=
 &  |  ^  ~  <<  >>  &&  ||  !
++=  -=  *=  /=  %=  &=  |=  ^=  <<=  >>=
 ```
 
-That is the complete lexical operator set. There is no `**`, no
-compound assignment `+=`, no `++`, no `::`, no `..`, and no `|` as a pattern
-alternative. A bare `|` is a bitwise expression operator; or-pattern grammar
-remains **designed, not implemented**.
+That is the complete lexical operator set. There is no `**`, no `++`, no
+`::`, no `..`, and no `|` as a pattern alternative. A bare `|` is a bitwise
+expression operator; or-pattern grammar remains **designed, not implemented**.
+Compound assignment tokens parse as `target op= value`, desugared to
+`target = target op value` over the same binary operators.
 
 ### 2.11 Token spans
 
@@ -1656,8 +1658,11 @@ behaviors worth stating precisely:
    Section 12 tags block scoping as implemented.
 
 There is no check that the target is assignable at all: assigning to a literal
-or a call result is accepted and emits nonsense C. Compound assignment (`+=`)
-and indexed assignment (`a[0] = x`) are **designed, not implemented**.
+or a call result is accepted and emits nonsense C. Compound assignment
+(`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`) is implemented
+as a parser desugaring to `target = target op value` through the ordinary
+binary-expression rules and the same single-assignment path; indexed
+assignment (`a[0] = x`) is **designed, not implemented**.
 
 ### 7.4 `return`
 

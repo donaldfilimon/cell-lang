@@ -297,6 +297,20 @@ pub const Parser = struct {
             _ = self.match(.semicolon);
             return self.stmt(.{ .assign = .{ .target = lhs, .value = value } }, start);
         }
+        if (compoundAssignOp(self.current().kind)) |op| {
+            _ = self.advance();
+            const rhs = try self.parseExpr();
+            _ = self.match(.semicolon);
+            const left_ptr = try self.allocator.create(ast.Expr);
+            left_ptr.* = lhs;
+            const right_ptr = try self.allocator.create(ast.Expr);
+            right_ptr.* = rhs;
+            const value = ast.Expr{
+                .kind = .{ .binary = .{ .op = op, .left = left_ptr, .right = right_ptr } },
+                .span = Span.merge(lhs.span, rhs.span),
+            };
+            return self.stmt(.{ .assign = .{ .target = lhs, .value = value } }, start);
+        }
         _ = self.match(.semicolon);
         return self.stmt(.{ .expr = lhs }, start);
     }
@@ -795,6 +809,22 @@ pub const Parser = struct {
         };
     }
 
+    fn compoundAssignOp(kind: TokenKind) ?ast.BinaryOp {
+        return switch (kind) {
+            .plus_eq => .add,
+            .minus_eq => .sub,
+            .star_eq => .mul,
+            .slash_eq => .div,
+            .percent_eq => .rem,
+            .amp_eq => .bit_and,
+            .pipe_eq => .bit_or,
+            .caret_eq => .bit_xor,
+            .shl_eq => .shl,
+            .shr_eq => .shr,
+            else => null,
+        };
+    }
+
     fn tokenToBinary(kind: TokenKind) ?ast.BinaryOp {
         return switch (kind) {
             .plus => .add,
@@ -1129,6 +1159,36 @@ test "type arguments are refused on anything but Result, and Result takes two" {
 /// The single statement of the single function in a parsed module.
 fn onlyStmt(module: ast.Module) ast.Stmt {
     return module.items[0].kind.fn_def.body.?[0];
+}
+
+test "compound assignment desugars to the binary operation over the same target" {
+    var parsed = try parseForTest(
+        \\pub fn f() {
+        \\  var x = 1
+        \\  x += 2
+        \\  x -= 3
+        \\  x *= 4
+        \\  x /= 5
+        \\  x %= 6
+        \\  x &= 7
+        \\  x |= 8
+        \\  x ^= 9
+        \\  x <<= 10
+        \\  x >>= 11
+        \\}
+    );
+    defer parsed.deinit();
+    const body = parsed.module.items[0].kind.fn_def.body.?;
+    const expected = [_]ast.BinaryOp{ .add, .sub, .mul, .div, .rem, .bit_and, .bit_or, .bit_xor, .shl, .shr };
+    try std.testing.expectEqual(@as(usize, 11), body.len);
+    for (expected, 0..) |op, i| {
+        const assignment = body[i + 1].kind.assign;
+        try std.testing.expectEqualStrings("x", assignment.target.kind.ident);
+        const binary = assignment.value.kind.binary;
+        try std.testing.expectEqual(op, binary.op);
+        try std.testing.expectEqualStrings("x", binary.left.kind.ident);
+        try std.testing.expectEqual(@as(i64, @intCast(i + 2)), binary.right.kind.int);
+    }
 }
 
 test "parse fn" {

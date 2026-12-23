@@ -1,0 +1,31 @@
+// Compound assignment on locals and struct fields.
+//
+// Desugars in the parser to `target = target op value` for the corresponding
+// binary operator. Targets are ident/field places, so the target expression
+// has no side effects and evaluates once; the operation itself follows the
+// normal binary type, borrow, and codegen rules on all three backends.
+//
+// EXPECT-OUTPUT: 129
+
+pub fn print_int(copy value: Int);
+
+pub struct Counter {
+    copy count: Int,
+}
+
+pub fn main() {
+    var n: Int = 1
+    n += 4
+    n -= 1
+    n *= 6
+    n /= 5
+    n %= 3
+    n <<= 6
+    n |= 3
+    n ^= 12
+    n &= 45
+    n >>= 1
+    var c = Counter { count: 100 }
+    c.count += 23
+    print_int(n + c.count)
+}
