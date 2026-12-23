@@ -1098,10 +1098,12 @@ fn looksLikeNumberLexeme(lexeme: []const u8) bool {
 fn invalidTokenMessage(lexeme: []const u8) []const u8 {
     if (lexeme.len > 0 and lexeme[0] == '"') return "unterminated string literal";
     if (hasHexPrefix(lexeme)) {
-        if (std.mem.indexOfScalar(u8, lexeme, '.') != null) return "hexadecimal floats are not implemented";
-        for (lexeme[2..]) |c| {
-            if (c == 'p' or c == 'P') return "hexadecimal floats are not implemented";
-        }
+        // A malformed hex float keeps its prefix; valid forms are `.float`
+        // tokens and never reach this diagnostic.
+        if (std.mem.indexOfScalar(u8, lexeme, '.') != null or
+            std.mem.indexOfScalar(u8, lexeme, 'p') != null or
+            std.mem.indexOfScalar(u8, lexeme, 'P') != null)
+            return "invalid hexadecimal float literal";
         return "invalid integer literal";
     }
     if (looksLikeNumberLexeme(lexeme)) {
@@ -1804,10 +1806,37 @@ test "unterminated string is a parse error" {
     );
 }
 
-test "hexadecimal floats are refused as literals" {
+test "hexadecimal float literals parse with exact binary values" {
+    var tp = try parseForTest(
+        \\pub fn main() {
+        \\  let copy a = 0x1p1
+        \\  let copy b = 0x1.8p+1
+        \\  let copy c = 0x1_0p-1
+        \\  let copy d = 0x103.70
+        \\  let copy e = 0x1.8
+        \\}
+    );
+    defer tp.deinit();
+    const body = tp.module.items[0].kind.fn_def.body.?;
+    try std.testing.expectEqual(@as(f64, 2.0), body[0].kind.let.value.?.kind.float);
+    try std.testing.expectEqual(@as(f64, 3.0), body[1].kind.let.value.?.kind.float);
+    try std.testing.expectEqual(@as(f64, 8.0), body[2].kind.let.value.?.kind.float);
+    try std.testing.expectEqual(@as(f64, 259.4375), body[3].kind.let.value.?.kind.float);
+    try std.testing.expectEqual(@as(f64, 1.5), body[4].kind.let.value.?.kind.float);
+}
+
+test "malformed hexadecimal floats are refused as one literal" {
     try std.testing.expectEqualStrings(
-        "hexadecimal floats are not implemented",
-        try parseErrorFor("pub fn main() { let copy a = 0x1p1 }"),
+        "invalid hexadecimal float literal",
+        try parseErrorFor("pub fn main() { let copy a = 0x1p }"),
+    );
+    try std.testing.expectEqualStrings(
+        "invalid hexadecimal float literal",
+        try parseErrorFor("pub fn main() { let copy a = 0x1p+ }"),
+    );
+    try std.testing.expectEqualStrings(
+        "invalid integer literal",
+        try parseErrorFor("pub fn main() { let copy a = 0x_1 }"),
     );
 }
 

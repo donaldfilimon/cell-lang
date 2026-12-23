@@ -599,25 +599,33 @@ See [radix examples](../examples/silent_literals.cell) and the
 
 ### 2.7 Float literals
 
-**Status: implemented (decimal, with optional exponent).** Hexadecimal floats
-are **designed, not implemented**.
+**Status: implemented (decimal, with optional exponent; hexadecimal
+floats).**
 
 ```
-exponent       = ("e" | "E") ("+" | "-")? digit (digit | "_")*
-float_literal  = digit (digit | "_")* "." digit (digit | "_")* exponent?
-               | digit (digit | "_")* exponent
+decimal_exponent = ("e" | "E") ("+" | "-")? digit (digit | "_")*
+hex_exponent     = ("p" | "P") ("+" | "-")? digit (digit | "_")*
+float_literal    = digit (digit | "_")* "." digit (digit | "_")* decimal_exponent?
+                 | digit (digit | "_")* decimal_exponent
+                 | "0x" hex_digit (hex_digit | "_")* "." (hex_digit | "_")* hex_exponent?
+                 | "0x" hex_digit (hex_digit | "_")* hex_exponent
 ```
 
 A digit is required on both sides of the point. `1.` and `.5` are not float
 literals: `1.` lexes as `1` followed by `.`, and `.5` as `.` followed by `5`.
 `1e9`, `1E9`, `1.5e-3`, and `1.5e+3` are floats. `1e9` is not an Int.
 
-Hexadecimal floats (`0x1p1`, `0x1.0p1`) are refused as literals:
+Hexadecimal floats use the `0x` prefix, optional point fraction and optional
+`p`/`P` binary exponent (`0x1p1`, `0x1.8p+1`, `0x103.70`, `0x1_0p-1`).
+Parsing uses the pinned Zig float parser (`std.fmt.parseFloat`) for exact
+round-to-even f64 values; a missing exponent digit, trailing digit or invalid
+underscore placement is an error:
 
-> `error: hexadecimal floats are not implemented`
+> `error: invalid hexadecimal float literal`
 
-They must not silently become `0` or `1`. See
-[`examples/rejected/hex_float.cell`](../examples/rejected/hex_float.cell).
+A malformed form must not silently become `0` or `1`; see
+[`examples/rejected/hex_float.cell`](../examples/rejected/hex_float.cell) and
+[`examples/hex_floats.cell`](../examples/hex_floats.cell).
 
 Float literals are parsed into `f64`.
 

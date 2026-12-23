@@ -188,15 +188,16 @@ Run it rather than trusting a number here, including this paragraph's.
 `if` / `match` / blocks / struct and list literals lower to C, not placeholder
 comments.
 
-Still not implemented: loops other than `while`, generics, enum
-payloads, Unicode identifiers, hexadecimal floats, and raw / interpolated /
-multi-line strings. Hex / binary / octal integers, underscore separators,
-and exponent floats are implemented; see `silent_literals.cell`. Scalar
+Still not implemented: loops other than `while`/`loop` (`for`), generics, enum
+payloads, Unicode identifiers, and raw / interpolated strings. Hex / binary /
+octal integers, underscore separators, exponent and hexadecimal floats, and
+Zig-style multiline strings are implemented; see `silent_literals.cell`,
+`hex_floats.cell` and `multiline_strings.cell`. Scalar
 `Result<T, E>` constructs and matches on all three backends (`results.cell`,
 `results_wide.cell`). `arc` retain/release is implemented in the C backend, with the gaps
 `docs/OWNERSHIP.md` R11 names.
-Stem pairing and `while`/`break`/`continue` are implemented; `for` and `loop`
-are not.
+Stem pairing and `while`/`loop`/`break`/`continue` and labels are implemented;
+`for` and `defer` remain reserved.
 
 ## The top-level examples
 

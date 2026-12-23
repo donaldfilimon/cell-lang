@@ -354,12 +354,13 @@ pub const Lexer = struct {
     }
 
     /// Tokenize an integer or float. Hex (`0x1F`), binary (`0b1010`), octal
-    /// (`0o17`), underscore separators (`1_000`, `0xFF_FF`), and decimal
-    /// exponents (`1e9`, `1.5e-3`) are one token. A digit is required on both
-    /// sides of a decimal point, so `1.` and `.5` are not floats. Malformed
-    /// forms (trailing or adjacent underscores, a prefix with no digits,
-    /// leftover letters, hexadecimal floats) are a single `.invalid` token
-    /// rather than a number plus an identifier.
+    /// (`0o17`), underscore separators (`1_000`, `0xFF_FF`), decimal exponents
+    /// (`1e9`, `1.5e-3`), and hexadecimal floats (`0x1p1`, `0x1.8p-5`,
+    /// `0x103.70`) are one token. A digit is required on both sides of a
+    /// point, so `1.` and `.5` are not floats. Malformed forms (trailing or
+    /// adjacent underscores, a prefix with no digits, bad exponents, leftover
+    /// letters) are a single `.invalid` token rather than a number plus an
+    /// identifier.
     fn lexNumber(self: *Lexer, start: usize, line: u32, column: u32) Token {
         if (self.source[self.index] == '0' and self.index + 1 < self.source.len) {
             switch (self.source[self.index + 1]) {
@@ -409,11 +410,33 @@ pub const Lexer = struct {
         self.advance(); // x/b/o
         const digits_start = self.index;
         self.consumeNumberBody(radix);
+        const had_digits = self.index != digits_start;
+        var is_hex_float = false;
 
-        if (radix == 16 and self.looksLikeHexFloat()) {
-            self.consumeHexFloatRest();
-            self.consumeIdentContinue();
-            return self.make(.invalid, start, line, column);
+        if (radix == 16 and self.index < self.source.len and self.source[self.index] == '.' and
+            self.index + 1 < self.source.len and std.ascii.isHex(self.source[self.index + 1]))
+        {
+            is_hex_float = true;
+            self.advance();
+            self.consumeNumberBody(16);
+        }
+
+        if (radix == 16 and self.index < self.source.len and
+            (self.source[self.index] == 'p' or self.source[self.index] == 'P'))
+        {
+            is_hex_float = true;
+            self.advance();
+            if (self.index < self.source.len and
+                (self.source[self.index] == '+' or self.source[self.index] == '-'))
+            {
+                self.advance();
+            }
+            const exp_start = self.index;
+            self.consumeNumberBody(10);
+            if (self.index == exp_start) {
+                self.consumeIdentContinue();
+                return self.make(.invalid, start, line, column);
+            }
         }
 
         if (self.index < self.source.len and isIdentContinue(self.source[self.index])) {
@@ -421,35 +444,10 @@ pub const Lexer = struct {
             return self.make(.invalid, start, line, column);
         }
 
-        if (self.index == digits_start or !underscoresOk(self.source[start..self.index])) {
+        if (!had_digits or !underscoresOk(self.source[start..self.index])) {
             return self.make(.invalid, start, line, column);
         }
-        return self.make(.int, start, line, column);
-    }
-
-    fn looksLikeHexFloat(self: *const Lexer) bool {
-        if (self.index >= self.source.len) return false;
-        const c = self.source[self.index];
-        if (c == 'p' or c == 'P') return true;
-        if (c == '.' and self.index + 1 < self.source.len) {
-            const n = self.source[self.index + 1];
-            return std.ascii.isHex(n) or n == 'p' or n == 'P' or n == '_';
-        }
-        return false;
-    }
-
-    fn consumeHexFloatRest(self: *Lexer) void {
-        if (self.index < self.source.len and self.source[self.index] == '.') {
-            self.advance();
-            self.consumeNumberBody(16);
-        }
-        if (self.index < self.source.len and (self.source[self.index] == 'p' or self.source[self.index] == 'P')) {
-            self.advance();
-            if (self.index < self.source.len and (self.source[self.index] == '+' or self.source[self.index] == '-')) {
-                self.advance();
-            }
-            self.consumeNumberBody(10);
-        }
+        return self.make(if (is_hex_float) .float else .int, start, line, column);
     }
 
     fn consumeNumberBody(self: *Lexer, radix: u8) void {
@@ -863,10 +861,16 @@ test "1. and .5 are not float literals" {
 }
 
 test "malformed numbers are invalid tokens not split idents" {
-    const cases = [_][]const u8{ "1_", "1__000", "0x", "0b102", "0x1p1", "0x1.0p1", "1e", "1e+", "123abc" };
+    const cases = [_][]const u8{ "1_", "1__000", "0x", "0b102", "0x1p", "0x1p+", "1e", "1e+", "123abc" };
     for (cases) |src| {
         const t = firstToken(src);
         try std.testing.expectEqual(TokenKind.invalid, t.kind);
+        try std.testing.expectEqualStrings(src, t.lexeme);
+    }
+    const hex_floats = [_][]const u8{ "0x1p1", "0x1.0p1", "0x103.70", "0x1_0p-1" };
+    for (hex_floats) |src| {
+        const t = firstToken(src);
+        try std.testing.expectEqual(TokenKind.float, t.kind);
         try std.testing.expectEqualStrings(src, t.lexeme);
     }
 }
