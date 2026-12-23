@@ -512,7 +512,7 @@ pub fn pushLocal(
         const declared = if (self.checker) |c| c.bindingName(id) else null;
         if (declared) |d| {
             const agrees = eq(d, name);
-            std.debug.assert(agrees); // loud in Debug and ReleaseSafe
+            std.lang.assert(agrees); // loud in Debug and ReleaseSafe
             if (!agrees) may_drop = false; // safe in ReleaseFast/Small
         } else {
             may_drop = false;

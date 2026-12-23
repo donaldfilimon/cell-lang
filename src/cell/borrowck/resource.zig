@@ -515,7 +515,7 @@ pub fn resourceShapeOwned(
     ty: *const ast.TypeExpr,
     own: ast.Ownership,
 ) Error!ResourceShape {
-    var visiting: std.StringHashMapUnmanaged(void) = .empty;
+    var visiting: std.hash_map.String(void) = .empty;
     defer visiting.deinit(self.allocator);
     return self.resourceShapeInner(ty, own, &visiting);
 }
@@ -524,7 +524,7 @@ pub fn resourceShapeInner(
     self: *Checker,
     ty: *const ast.TypeExpr,
     own: ast.Ownership,
-    visiting: *std.StringHashMapUnmanaged(void),
+    visiting: *std.hash_map.String(void),
 ) Error!ResourceShape {
     // An `arc` over a non-primitive payload is a `cell_arc_t` handle, and
     // a handle is a resource however scalar the thing it points at: the

@@ -235,7 +235,7 @@ pub const OracleVerdict = enum { dead, live, not_applicable };
 
 /// The oracle's name closure. A set of names, with no scope, no order and no
 /// binding identity: that absence is the point.
-pub const NameSet = std.StringHashMapUnmanaged(void);
+pub const NameSet = std.hash_map.String(void);
 
 /// Whether an expression sits in the one whitelisted position. Propagated DOWN
 /// the walk by `oracleFindExpr`, rather than recovered by peeling upward the

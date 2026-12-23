@@ -5,20 +5,27 @@ claim of feature parity. It preserves the full language, library, toolchain,
 self-hosting, LSP, highlighting, editor and native-platform objective.
 The full `comptime` design awaits written-spec approval independently.
 
-On 2026-12-19 two native macOS ARM64 extractions for Zig
-`0.18.0-dev.1708+99ab0934a` produced byte-identical 6,795,532-byte inventories
-with SHA-256
-`b4005ff03f2ed03c5d9e59d0bfc4bb400e533c90cf86753723287327e7fcf429`.
+On 2026-12-22 an extraction for Zig `0.18.0-dev.1936+475c4cee8` produced a
+6,797,496-byte inventory with SHA-256
+`3f0391e2a75a7b88029ce5cfaefbad46063b0fba354ed87381244dcd578237f3`.
 The curated [coverage map](zig-parity-contracts.json) binds its partitions to
 that inventory, language reference, stdlib manifest and target manifest.
 
 `python3 tools/zig-parity.py --check-contracts` verified partitions covering
-356 extracted reference headings, 124 builtin headings, 90 public root names
+363 extracted reference headings, 126 builtin headings, 87 public root names
 in `std.zig`, 29 compiler help commands and 32 stdlib directory families
-containing 555 files. Compiler reflection confirmed all 90 root names.
-The 28,897 public source declarations include nested and test-local declarations.
+containing 558 files. Compiler reflection confirmed all 87 root names.
+The 28,901 public source declarations include nested and test-local declarations.
 Aliases, type-generated APIs, constraints, target conditions and semantic
 reachability remain open. See [inventory limitations](ZIG-PARITY.md).
+
+The 0.18.0-dev.1936 delta adds `@deprecated` and `@freeze` builtins (mapped
+under Functions/C ABI and Debug/safety/codegen respectively), documents
+`for ... else`, `while ... else`, `noalias` parameter aliasing, address
+spaces, cold functions and exported functions, removes the managed hash-map
+root aliases `ArrayHashMapUnmanaged`, `AutoArrayHashMapUnmanaged` and
+`StringArrayHashMapUnmanaged`, and replaces the compiler help command `std`
+with `doc`.
 
 ## Evidence rules
 
@@ -91,14 +98,14 @@ restrictions and executable answer/diagnostic witnesses.
 | Vectors | 5 | Lane type/count, masks, shuffle/select/reduction and target legality. |
 | Errors | 2 | Error name identity and supported return-trace behavior. |
 | Comptime/reflection/type construction | 25 | Includes installed `Int`, `Pointer`, `Fn`, `Struct`, `Union`, `Enum` constructors; do not use an older builtin list. |
-| Functions/C ABI | 7 | Call modifiers, import/export identity and complete varargs ABI/lifetimes. |
+| Functions/C ABI | 8 | Call modifiers, import/export identity, deprecation annotations and complete varargs ABI/lifetimes. |
 | Atomics | 5 | Allowed orders and target atomic instructions/fallbacks. |
-| Debug/safety/codegen | 7 | Safety toggles, traps/panic, frame/return address restrictions and branch hints. |
+| Debug/safety/codegen | 8 | Safety toggles, traps/panic, frame/return address, value freezing, branch hints and cold-code controls. |
 | Target-specific | 6 | WASM memory operations and SPIR-V types/workgroup/workitem queries. |
 
 ## Standard-library families
 
-`stdlib_root_groups` covers all 90 public source-root declarations, including
+`stdlib_root_groups` covers all 87 public source-root declarations, including
 aliases. `stdlib_file_groups` covers all 555 hashed source files through their
 32 directory families. A file's disposition must eventually distinguish
 reachable public APIs, aliases, generated types, target implementations,

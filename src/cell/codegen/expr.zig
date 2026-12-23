@@ -744,7 +744,7 @@ pub fn writeCallExpr(
                         const want = try self.lowerType(&p.ty, p.ownership);
                         const emitted = try self.emitUnbox(arg, temps[i].name, want, indent);
                         // `needsArcTemp` already required `unboxable`.
-                        std.debug.assert(emitted);
+                        std.lang.assert(emitted);
                     } else {
                         try out.writeAll(temps[i].name);
                     }

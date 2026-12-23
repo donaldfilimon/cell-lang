@@ -454,7 +454,7 @@ fn pushEntry(comptime name: []const u8, comptime symbol: []const u8, comptime el
 }
 
 comptime {
-    std.debug.assert(runtime_callees.len == @typeInfo(Runtime).@"enum".field_names.len);
+    std.lang.assert(runtime_callees.len == @typeInfo(Runtime).@"enum".field_names.len);
 }
 
 // ---------------------------------------------------------------------------
@@ -1173,7 +1173,7 @@ const Lowerer = struct {
     /// A call to a runtime callee, recorded so `resolveRuntime` declares it.
     fn runtimeCall(self: *Lowerer, id: Runtime, span: Span, args: []const Expr) LowerError!Expr {
         const c = id.callee();
-        std.debug.assert(args.len == c.params.len);
+        std.lang.assert(args.len == c.params.len);
         self.runtime_used[@backingInt(id)] = true;
         const lowered = try self.arena.dupe(Expr, args);
         var modes = try self.arena.alloc(ArgMode, args.len);

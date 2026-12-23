@@ -38,7 +38,7 @@
 //! (the graph already has them); it only rebuilds "what ran where."
 //! `analyze` checks the two block counts agree (`error.GraphMismatch` if
 //! not; see that error's own doc comment for why this is a checked error
-//! and not a `std.debug.assert`), since a silent drift here would misalign
+//! and not a `std.lang.assert`), since a silent drift here would misalign
 //! every op list against the wrong `cfg.Block`, and there is no
 //! independent way to catch that ourselves once analysis proceeds. This
 //! duplication is real (two independent traversals of the same shape can
@@ -200,7 +200,7 @@ const LivenessError = std.mem.Allocator.Error || error{
     /// could read as dead in the wrong block, and a consumer trusting
     /// that frees a value still needed or ends a loan early. This must
     /// hold in every build mode, including `ReleaseFast`, where a bare
-    /// `std.debug.assert` compiles out and an out-of-bounds index into
+    /// `std.lang.assert` compiles out and an out-of-bounds index into
     /// `w.blocks.items` can read unwritten (but in-capacity) arena memory
     /// that happens to decode as a plausible, empty op list rather than
     /// trapping -- a wrong answer that reads as a pass. See the module doc
@@ -266,7 +266,7 @@ pub fn analyze(allocator: std.mem.Allocator, f: *const hir.Fn, g: *const cfg.Gra
     // See the module doc comment and `LivenessError.GraphMismatch`: a
     // silent drift between this walk and `cfg.build`'s own would misalign
     // every op list against the wrong `cfg.Block`, and nothing downstream
-    // could detect that on its own. This was a `std.debug.assert` until
+    // could detect that on its own. This was a `std.lang.assert` until
     // review demonstrated it compiles out in `ReleaseFast`: a
     // deliberately-broken walk (one fewer block than `cfg.build` for an
     // `if`/`else`) still exited 0 with every test green, because the
@@ -467,7 +467,7 @@ const Walker = struct {
     /// unchanged.
     fn jump(self: *Walker, depth: u32) void {
         if (self.cur == null) return;
-        std.debug.assert(self.loop_depth > depth);
+        std.lang.assert(self.loop_depth > depth);
         self.cur = null;
     }
 
@@ -1126,7 +1126,7 @@ test "analyze returns error.GraphMismatch rather than silently misaligning op li
     // to reach `error.GraphMismatch` through a real call rather than by
     // sabotaging `Walker` internally. See the module doc comment's
     // `LivenessError.GraphMismatch` for why this must be a checked error
-    // in every build mode rather than a `std.debug.assert`.
+    // in every build mode rather than a `std.lang.assert`.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

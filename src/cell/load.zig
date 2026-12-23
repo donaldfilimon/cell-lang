@@ -491,11 +491,11 @@ pub fn loadGraph(
         .dir = dir,
         .options = options,
         .writer = writer,
-        .seen = .init(allocator),
-        .names = .init(allocator),
+        .seen = .empty,
+        .names = .empty,
     };
-    defer builder.seen.deinit();
-    defer builder.names.deinit();
+    defer builder.seen.deinit(allocator);
+    defer builder.names.deinit(allocator);
     defer builder.stack.deinit(allocator);
     errdefer builder.units.deinit(allocator);
     for (options.module_roots) |root| {
@@ -518,8 +518,8 @@ const GraphBuilder = struct {
     writer: *Io.Writer,
     units: std.ArrayList(Unit) = .empty,
     /// null denotes a unit on the active DFS stack; an index denotes done.
-    seen: std.StringHashMap(?usize),
-    names: std.StringHashMap(struct { identity: []const u8, path: []const u8 }),
+    seen: std.hash_map.String(?usize),
+    names: std.hash_map.String(struct { identity: []const u8, path: []const u8 }),
     stack: std.ArrayList([]const u8) = .empty,
 
     const Resolved = union(enum) { path: []const u8, embedded: StdModule };
@@ -555,10 +555,10 @@ const GraphBuilder = struct {
                     return error.ModuleNameCollision;
                 }
             } else {
-                try self.names.put(name, .{ .identity = identity, .path = path });
+                try self.names.put(self.allocator, name, .{ .identity = identity, .path = path });
             }
         }
-        try self.seen.put(identity, null);
+        try self.seen.put(self.allocator, identity, null);
         try self.stack.append(self.allocator, path);
         defer _ = self.stack.pop();
         const loaded: Loaded = switch (resolved) {
@@ -611,7 +611,7 @@ const GraphBuilder = struct {
             .imports = try imports.toOwnedSlice(self.allocator),
             .is_entry = is_entry,
         });
-        try self.seen.put(identity, index);
+        try self.seen.put(self.allocator, identity, index);
         return index;
     }
 

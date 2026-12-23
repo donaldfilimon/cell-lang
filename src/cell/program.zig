@@ -12,16 +12,16 @@ pub fn compose(allocator: std.mem.Allocator, graph: *const load.Graph, table: *c
     if (graph.units.len == 0) return error.InvalidProgram;
     var result: std.ArrayList(ast.Item) = .empty;
     defer result.deinit(allocator);
-    var externs = std.StringHashMap(void).init(allocator);
-    defer externs.deinit();
-    var entry_externs = std.StringHashMap(void).init(allocator);
-    defer entry_externs.deinit();
+    var externs: std.hash_map.String(void) = .empty;
+    defer externs.deinit(allocator);
+    var entry_externs: std.hash_map.String(void) = .empty;
+    defer entry_externs.deinit(allocator);
     for (graph.units, 0..) |unit, index| {
         if (!unit.is_entry) continue;
         for (unit.module.items) |item| {
             if (item.kind == .fn_def and item.kind.fn_def.body == null) {
                 const entry = table.get(index, item.kind.fn_def.name) orelse return error.InvalidProgram;
-                try entry_externs.put(entry.canonical_name, {});
+                try entry_externs.put(allocator, entry.canonical_name, {});
             }
         }
     }
@@ -34,7 +34,7 @@ pub fn compose(allocator: std.mem.Allocator, graph: *const load.Graph, table: *c
             const entry = table.get(index, name) orelse return cloner.fail(item.span, "missing symbol", name);
             if (item.kind == .fn_def and item.kind.fn_def.body == null) {
                 if (externs.contains(entry.symbol)) continue;
-                try externs.put(entry.symbol, {});
+                try externs.put(allocator, entry.symbol, {});
             }
             var cloned = item;
             cloned.span = cloner.stamp(item.span);
@@ -63,8 +63,8 @@ pub fn compose(allocator: std.mem.Allocator, graph: *const load.Graph, table: *c
     // The entire graph was checked and its ABI claims were collision-checked
     // before this pruning. Unsupported unused imported prelude declarations
     // must not force scalar-first IR backends to lower unavailable APIs.
-    var references = std.StringHashMap(void).init(allocator);
-    defer references.deinit();
+    var references: std.hash_map.String(void) = .empty;
+    defer references.deinit(allocator);
     for (result.items) |item| {
         if (item.kind == .fn_def) {
             if (item.kind.fn_def.body) |body| try referencedStatements(allocator, &references, body);
@@ -81,7 +81,7 @@ pub fn compose(allocator: std.mem.Allocator, graph: *const load.Graph, table: *c
     return .{ .path = graph.entry().path, .allocator = allocator, .items = try result.toOwnedSlice(allocator) };
 }
 
-fn referencedStatements(allocator: std.mem.Allocator, names: *std.StringHashMap(void), body: []const ast.Stmt) anyerror!void {
+fn referencedStatements(allocator: std.mem.Allocator, names: *std.hash_map.String(void), body: []const ast.Stmt) anyerror!void {
     for (body) |stmt| switch (stmt.kind) {
         .let => |decl| if (decl.value) |value| try referencedExpression(allocator, names, value),
         .expr => |value| try referencedExpression(allocator, names, value),
@@ -98,9 +98,9 @@ fn referencedStatements(allocator: std.mem.Allocator, names: *std.StringHashMap(
     };
 }
 
-fn referencedExpression(allocator: std.mem.Allocator, names: *std.StringHashMap(void), expression: ast.Expr) anyerror!void {
+fn referencedExpression(allocator: std.mem.Allocator, names: *std.hash_map.String(void), expression: ast.Expr) anyerror!void {
     switch (expression.kind) {
-        .ident => |name| try names.put(name, {}),
+        .ident => |name| try names.put(allocator, name, {}),
         .int, .float, .string, .bool => {},
         .call => |call| {
             try referencedExpression(allocator, names, call.callee.*);

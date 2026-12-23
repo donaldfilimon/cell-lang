@@ -111,7 +111,7 @@
 //! come from ONE full pass so a later function's ids do not collide with an
 //! earlier one's, exactly as borrowck's own `next_binding_id` already never
 //! resets between functions. `pushLocal` double-checks this agreement with
-//! a `std.debug.assert` against `Checker.bindingName` on every call (a
+//! a `std.lang.assert` against `Checker.bindingName` on every call (a
 //! no-op in release builds), so a future edit that breaks the lockstep
 //! fails loudly in tests instead of silently mis-dropping a binding.
 //!

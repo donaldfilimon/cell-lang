@@ -73,7 +73,7 @@ pub fn inferredListElem(first: CType) CType {
 }
 
 pub fn optBase(ty: CType) []const u8 {
-    std.debug.assert(ty.shape == .optional);
+    std.lang.assert(ty.shape == .optional);
     return ty.text[0 .. ty.text.len - "_t".len];
 }
 

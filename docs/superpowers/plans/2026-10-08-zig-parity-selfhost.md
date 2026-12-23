@@ -15,8 +15,9 @@ in the earlier full-language completion program.
 
 ## Implemented slices
 
-- The [December toolchain migration](../../MASTER-UPGRADE-2026-12-18.md)
-  moved the manifest and inventory to `0.18.0-dev.1708+99ab0934a`.
+- The [December toolchain migration](../../MASTER-UPGRADE-2026-12-18.md) and
+  the [2026-12-22 upgrade](../../MASTER-UPGRADE-2026-12-22.md) moved the
+  manifest and inventory to `0.18.0-dev.1936+475c4cee8`.
 - Reproducible installed language-reference, command, target, and std source
   inventory. Extraction tooling is Zig/Python bootstrap tooling, not self-hosted.
   See `docs/ZIG-PARITY.md` for its semantic completeness boundaries.
@@ -48,6 +49,14 @@ On 2026-12-19 `python3 tools/zig-parity.py --check-contracts` verified the
 [updated partitions](../../ZIG-CAPABILITY-CONTRACTS.md). All 90 public names
 in the installed `std.zig` matched Zig's reflected root namespace. Resolving
 the operations available through those names remains open.
+
+On 2026-12-22 the migration to Zig `0.18.0-dev.1936+475c4cee8` regenerated the
+inventory and partitions: 363 reference headings, 126 builtin headings, 87
+reflected std root names, 29 commands, 32 stdlib directory families, 558
+files and 28,901 declarations. The gate passed clean with 923 root tests, 52
+backend-answer programs, 56 ASan checks and 866 signatures across 65 examples
+with 0 disagreements and no skipped stage. Receipt:
+[MASTER-UPGRADE-2026-12-22](../../MASTER-UPGRADE-2026-12-22.md).
 
 On 2026-10-08, the final stable `tools/check.sh` run exited 0 with a
 `clean` verdict. It reported 865 library tests, checked the CLI/runtime test

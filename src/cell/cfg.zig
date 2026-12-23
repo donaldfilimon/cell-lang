@@ -203,7 +203,7 @@ const Builder = struct {
     /// path was walked twice, which is exactly the bug rule 1 (one
     /// terminator per block) exists to catch.
     fn seal(self: *Builder, block: u32, term: Terminator) void {
-        std.debug.assert(self.blocks.items[block].term == null);
+        std.lang.assert(self.blocks.items[block].term == null);
         self.blocks.items[block].term = term;
     }
 
@@ -303,7 +303,7 @@ const Builder = struct {
         // loop context is always open here; a fixture that violates this is
         // a bug in the fixture, and the assert says so plainly instead of
         // building a silently wrong graph.
-        std.debug.assert(self.loops.items.len > depth);
+        std.lang.assert(self.loops.items.len > depth);
         const target = self.loops.items[self.loops.items.len - 1 - depth];
         const to = switch (kind) {
             .brk => target.exit,

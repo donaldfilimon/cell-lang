@@ -58,8 +58,8 @@ pub const Checker = struct {
 
     /// Named types are module-wide. Cell has no local type declarations, so
     /// these do not belong on the scope stack.
-    structs: std.StringHashMap(ast.StructDef),
-    enums: std.StringHashMap(ast.EnumDef),
+    structs: std.hash_map.String(ast.StructDef),
+    enums: std.hash_map.String(ast.EnumDef),
 
     /// Declared return type of the function whose body is being checked.
     fn_return: Type = types.t_unit,
@@ -91,8 +91,8 @@ pub const Checker = struct {
         return .{
             .allocator = allocator,
             .arena_state = .init(allocator),
-            .structs = .init(allocator),
-            .enums = .init(allocator),
+            .structs = .empty,
+            .enums = .empty,
         };
     }
 
@@ -105,8 +105,8 @@ pub const Checker = struct {
         self.import_contexts.deinit(self.allocator);
         self.scopes.deinit(self.allocator);
         self.loop_labels.deinit(self.allocator);
-        self.structs.deinit();
-        self.enums.deinit();
+        self.structs.deinit(self.allocator);
+        self.enums.deinit(self.allocator);
         self.diagnostics.deinit(self.allocator);
         self.arena_state.deinit();
     }
@@ -317,16 +317,16 @@ pub const Checker = struct {
                         try self.duplicate(item.span, s.name);
                         continue;
                     }
-                    try self.structs.put(s.name, s);
-                    try self.structs.put(try self.nominalName(s.name), s);
+                    try self.structs.put(self.allocator, s.name, s);
+                    try self.structs.put(self.allocator, try self.nominalName(s.name), s);
                 },
                 .enum_def => |e| {
                     if (self.structs.contains(e.name) or self.enums.contains(e.name)) {
                         try self.duplicate(item.span, e.name);
                         continue;
                     }
-                    try self.enums.put(e.name, e);
-                    try self.enums.put(try self.nominalName(e.name), e);
+                    try self.enums.put(self.allocator, e.name, e);
+                    try self.enums.put(self.allocator, try self.nominalName(e.name), e);
                 },
                 .fn_def, .use_decl => {},
             }
