@@ -77,10 +77,10 @@ resolves names from `geometry.cell`. A body with no stem-mate is an error.
 
 ## Build
 
-The canonical checkout is `~/dev/active/cell-lang`.
+The canonical checkout is `~/sources/repos/cell-lang`.
 
 ```sh
-cd ~/dev/active/cell-lang
+cd ~/sources/repos/cell-lang
 
 # zig + c + cxx, the verified configuration
 zig build -Dswift=false

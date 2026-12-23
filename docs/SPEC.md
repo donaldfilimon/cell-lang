@@ -110,7 +110,7 @@ Everything tagged **implemented** was checked by building the compiler and
 running it:
 
 ```sh
-cd ~/dev/active/cell-lang
+cd ~/sources/repos/cell-lang
 ~/.zvm/bin/zig build -Dswift=false
 ./zig-out/bin/cell check <file>
 ./zig-out/bin/cell emit  <file>
