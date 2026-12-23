@@ -22,7 +22,10 @@ const embedded_rt_c = @embedFile("cell_rt_c");
 const embedded_rt_header_declarations = @embedFile("cell_rt_header_declarations");
 const embedded_rt_source_declarations = @embedFile("cell_rt_source_declarations");
 const embedded_std_prelude = @embedFile("cell_std_prelude");
-const embedded_std_modules = [_]cell.load_file.StdModule{.{ .name = "prelude", .source = embedded_std_prelude }};
+const embedded_std_modules = [_]cell.load_file.StdModule{
+    .{ .name = "prelude", .source = embedded_std_prelude },
+    .{ .name = "meta", .source = @embedFile("cell_std_meta"), .is_compiler = true },
+};
 
 const Usage =
     \\cell - Cell language toolchain (Zig host)

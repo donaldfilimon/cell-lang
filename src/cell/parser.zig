@@ -90,7 +90,21 @@ pub const Parser = struct {
             _ = self.match(.semicolon);
             return self.item(.{ .use_decl = name }, start);
         }
-        return self.fail("expected item (fn/struct/enum/use)");
+        if (self.match(.kw_const)) {
+            return self.item(.{ .const_def = try self.parseConst(is_pub) }, start);
+        }
+        return self.fail("expected item (fn/struct/enum/const/use)");
+    }
+
+    fn parseConst(self: *Parser, is_public: bool) ParseError!ast.ConstDef {
+        const ownership = self.parseOwnership() orelse .owned;
+        const name = try self.expectIdent();
+        const ty: ?ast.TypeExpr = if (self.match(.colon)) try self.parseType() else null;
+        if (!self.check(.eq)) return self.fail("a 'const' needs a value: 'const NAME = value'");
+        try self.expect(.eq);
+        const value = try self.parseDelimitedExpr();
+        _ = self.match(.semicolon);
+        return .{ .name = name, .ownership = ownership, .ty = ty, .value = value, .is_public = is_public };
     }
 
     fn parseFn(self: *Parser, is_public: bool) ParseError!ast.FnDef {
@@ -589,6 +603,17 @@ pub const Parser = struct {
             const p = try self.allocator.create(ast.Expr);
             p.* = inner;
             return self.expr(.{ .annotated = .{ .ownership = own, .value = p } }, start);
+        }
+        if (self.match(.kw_comptime)) {
+            if (self.check(.kw_let) or self.check(.kw_var)) {
+                return self.fail("'comptime let' is not implemented; use a 'comptime { }' block or a module 'const'");
+            }
+            // `comptime { }` is just the block. Anything else runs to the end
+            // of the expression, so `comptime a + b` forces the sum.
+            const inner = if (self.check(.l_brace)) try self.parsePrimary() else try self.parseBinary(0);
+            const p = try self.allocator.create(ast.Expr);
+            p.* = inner;
+            return self.expr(.{ .comptime_expr = .{ .value = p } }, start);
         }
         if (self.match(.int)) {
             return self.expr(.{ .int = try self.intFromPrev() }, start);
@@ -1116,6 +1141,7 @@ pub const Parser = struct {
     }
 
     fn expectIdent(self: *Parser) ParseError![]const u8 {
+        if (self.check(.kw_comptime)) return self.fail("'comptime' is a reserved word and cannot be a name");
         if (self.match(.ident)) return self.prev().lexeme;
         return self.fail("expected identifier");
     }

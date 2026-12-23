@@ -1,0 +1,4 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: 'comptime' is a reserved word
+// `comptime` was an ordinary name before 2026-12-23.
+pub fn main() { let copy comptime = 1 }

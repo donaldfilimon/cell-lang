@@ -144,7 +144,7 @@ pub fn arcUniqueSource(self: *Checker, e: *const ast.Expr) Error!ArcSource {
         // A scalar or string literal is a fresh value with no handle
         // behind it. `arc` is a property of a binding or a signature, and
         // a literal has neither.
-        .int, .float, .string, .bool => .not_arc,
+        .int, .float, .string, .bool, .constant, .comptime_expr => .not_arc,
         // A struct or list literal constructs a fresh record or buffer.
         // Whatever its ELEMENTS are is the list-literal site's question,
         // asked there; the literal itself is unique by construction.
@@ -435,7 +435,7 @@ pub fn ownedMoveSource(self: *Checker, e: *const ast.Expr) Error!OwnedMove {
     }
     return switch (e.kind) {
         // A literal is a fresh value with no binding behind it.
-        .int, .float, .string, .bool => .no_owned_place,
+        .int, .float, .string, .bool, .constant, .comptime_expr => .no_owned_place,
         // Every binary operator in this grammar is arithmetic, comparison
         // or logic, and yields a fresh scalar.
         .binary => .no_owned_place,

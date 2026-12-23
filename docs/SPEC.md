@@ -249,7 +249,7 @@ ownership model and the C ABI are not up for negotiation. What has landed:
 | `switch` | `match` is implemented and lowers to C. In the other tree `kw_match` is declared but absent from its keyword map, so `match` does not even lex there, and its own README states "one construct, one keyword". Admitting `switch` also needs `\|x\|` captures, and `\|` is reserved here for pattern alternatives (2.10). |
 | `i32` / `f64` | Section 3.1 is normative and exhaustive. The largest known hole in the compiler is that an unrecognized type name silently becomes `void*`; the fix is an enumeration of known names, and doubling that enumeration for pure synonyms widens the hole for no expressiveness. |
 | `@import("std")` | Cell uses `use std.prelude` (8.4). The Zig `@import` spelling remains outside Cell syntax. |
-| `const Foo = struct { }` | A second item grammar for a meaning the existing one already expresses. The genuinely missing feature underneath it, a top-level `const` value binding, is worth having on its own and is not this. |
+| `const Foo = struct { }` | A second item grammar for a meaning the existing one already expresses. A top-level `const` value binding is a separate feature, implemented in 8.6. |
 | macros | The other implementation states outright that its expander is not hygienic. A construct that can invisibly introduce a binding can silently change which place a move kills, and the diagnostic would point into expanded source. That is not deferrable in a language whose claim is that ownership is checkable. |
 | `.bod` as a package manifest | Section 1.2 is normative: `.bod` is a body file. See below. |
 | error unions, `!T` and `E!T` | A second spelling of `Result<T, E>` (section 3.4). The other implementation lowers an error union to a tagged `{ok, code, value}` struct; `runtime/cell_rt.h` already defined `cell_result_t { bool ok; int32_t error_code; cell_value_t value; }` for `Result`, the same three fields and the same choice to narrow the error to an integer code; since ABI 2 (2026-09-17) the runtime carries each scalar pair in its own struct instead. Admitting both is a pure synonym, refused on the `i32`/`f64` grounds above. `Result<T, E>` parses and constructs since 2026-09-16 (`Ok`/`Err`, C backend; FEATURES TYPE-06). |
@@ -507,7 +507,7 @@ Unicode identifiers are **designed, not implemented**.
 
 **Status: implemented.**
 
-Twenty-three words are reserved and can never be used as identifiers:
+Twenty-five words are reserved and can never be used as identifiers:
 
 ```
 fn      let     var     mut     struct   enum
@@ -515,6 +515,7 @@ if      else    match   return  use      pub
 true    false
 owned   shared  exclusive  arc  copy
 Some    None    Ok      Err
+const   comptime
 ```
 
 The five ownership words are full keywords, not contextual ones. `arc` cannot
@@ -522,6 +523,9 @@ be a variable name.
 
 `Some`, `None`, `Ok` and `Err` are keywords since 2026-09-16 so that they can
 never collide with a user enum's variants (section 9).
+
+`comptime` was an ordinary name before 2026-12-23; using it as one now gives
+its own error.
 
 ### 2.5 Reserved for future use
 
@@ -535,7 +539,7 @@ to depend on using them as names:
 
 ```
 while   for     loop    break   continue  in
-impl    trait   where   type    const     static
+impl    trait   where   type    static
 self    Self    as      is      defer     async
 await   yield   import  export  extern    unsafe
 ```
@@ -1589,6 +1593,44 @@ let copy c: Byte? = xs[i]
   (`examples/ir_index.cell`). An `arc` base and an owned `String` temporary
   base (`mk()[0]`) stay refused in every backend.
 
+### 6.12 Compile-time expressions
+
+**Status: implemented for integers, floats, `Bool` and payload-free enums.**
+
+```cell
+let copy total: Int = comptime fib(10)
+let copy next = comptime {
+    var n = 1
+    while n < 100 { n = n * 2 }
+    n
+}
+```
+
+`comptime` runs its operand inside the compiler and leaves only the answer in
+the program. Before a block it takes just that block; otherwise it takes the
+rest of the expression, so `comptime a + b` is `comptime (a + b)`.
+
+- It runs ordinary Cell functions, including recursion, loops and `match`, with
+  the same integer widths, float rounding and evaluation order as run time.
+  A `Float32` result is rounded at each step.
+- What panics at run time (overflow, a zero divisor, a bad shift count, a
+  `match` with no arm for the value) is a compile error here.
+- It may use module constants and its own locals. A run-time value or a
+  function without a body is refused.
+- `return`, `break` and `continue` may not leave the expression. Inside one,
+  a jump may leave an initializer or an assigned value, but not an operand.
+- The ownership rules hold inside it as they do at run time.
+- Strings, structs, lists, optionals and `Result` have no compile-time form yet
+  and are refused. `comptime let` is not implemented.
+
+Each `comptime` expression or constant is one request with its own limits: 1000
+loop iterations after the first ones, 1,000,000 operations, 256 calls in
+progress, 4096 nested expressions and 64 MiB. Exceeding one is an error that
+names the limit and shows the calls that led there. Only the loop limit can be
+raised, from inside the request, with `use std.meta` and
+`meta.set_eval_branch_quota(n)`. Functions in `std.meta` exist only at compile
+time.
+
 ---
 
 ## 7. Statements
@@ -1963,7 +2005,7 @@ module qualifiers are refused; distinct non-entry units sharing one leaf
 module name are refused across the graph so nominal identities stay distinct.
 
 `std.<path>` resolves only through the CLI's embedded standard-module table;
-currently only `std.prelude` is provided. A disk `std/` directory cannot shadow
+currently `std.prelude` and the compile-time `std.meta` (6.12) are provided. A disk `std/` directory cannot shadow
 it. `std` alone and unavailable standard modules are errors.
 
 Only directly imported exports are visible. `use lib.geo` binds the qualifier
@@ -1997,6 +2039,22 @@ C ABI linkage. A paired public interface declaration preserves its public
 visibility when the body definition omits `pub`. Only the entry's `main`
 creates the process entry wrapper; an imported `main` is an ordinary qualified
 function.
+
+### 8.6 Constants
+
+**Status: implemented for integers, floats, `Bool` and payload-free enums.**
+
+```cell
+const BASE: Int = 10
+pub const LIMIT = BASE * 5
+```
+
+A module constant is evaluated at compile time under the rules of section
+6.12. Its type may be left out, and constants may use each other in any order
+but not in a circle. Every use, including `module.NAME` for a `pub` constant,
+becomes the value itself, so a constant has no address, no storage and no
+symbol in the C ABI. Assigning to one, or passing it as `exclusive`, is refused.
+Constants share a namespace with functions, and a local name hides one.
 
 ---
 
@@ -2110,8 +2168,8 @@ guarded arms. For example, `255` matches a `UInt8` value of 255. A pattern of
 - **Guards on binding patterns** (`if cond` after a binding). Other scalar
   pattern guards are implemented as described in section 9.0.
 - **Range patterns.**
-- **Exhaustiveness checking.** Nothing verifies that the arms cover the
-  scrutinee's type or that a `_` arm exists. Nothing warns about an unreachable
+- **Exhaustiveness checking.** A literal pattern must have the scrutinee's
+  type, but nothing verifies that the arms cover it or that a `_` arm exists. Nothing warns about an unreachable
   arm. This needs a type representation.
 - **Binding ownership.** A binding pattern should take the scrutinee's
   ownership, so matching on an `owned` value moves it into the arm
@@ -2376,7 +2434,7 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | ASCII identifiers | implemented |
 | `_` reserved as a wildcard outside patterns | designed, not implemented |
 | Unicode identifiers | designed, not implemented |
-| Keywords (43 in the lexer's table) | implemented |
+| Keywords (44 in the lexer's table) | implemented |
 | Reserved words that are lexed and NOT implemented (`async`, `await`, `defer`, `impl`, `trait`, ...) | designed, not implemented |
 | `loop` | implemented 2026-09-22: parses as `while true` (7.6) |
 | `while` | implemented: it was in this row as a reserved word long after loops landed |
@@ -2473,6 +2531,7 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | Block expression lowering | implemented |
 | Block expression typing (tail expression is the value; `if` branches must agree) | implemented 2026-09-15 |
 | Indexing `a[i]` | implemented for `String` and `[Byte]` as `Byte?`, and for `[Int]`/`[Int32]`/`[Float]`/`[Bool]` as the element's optional (C, 2026-09-17; LLVM and MLIR since 2026-09-22, IR step (b), calling the same runtime readers); `[String]`, an `arc` base and indexed assignment refused |
+| `comptime expr` and `comptime { }` | implemented for scalars and payload-free enums (6.12) |
 
 ### Statements
 
@@ -2517,6 +2576,7 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | `pub` recorded and marked in output | implemented |
 | Visibility enforcement and internal linkage | implemented on C, LLVM, and MLIR |
 | Item spans, printed by `cell dump` | implemented |
+| Module `const` | implemented for scalars and payload-free enums (8.6) |
 
 ### Patterns
 
@@ -2584,7 +2644,7 @@ implemented grammar, not the specified one.
 ```ebnf
 module     = item* EOF ;
 
-item       = [ "pub" ] ( fn_item | struct_item | enum_item ) | use_item ;
+item       = [ "pub" ] ( fn_item | struct_item | enum_item | const_item ) | use_item ;
 
 fn_item    = "fn" ident "(" [ param { "," param } ] ")" [ "->" type ]
              ( "{" stmt* "}" | [ ";" ] ) ;
@@ -2594,6 +2654,8 @@ struct_item = "struct" ident "{" { field } "}" ;
 field       = [ ownership ] ident ":" type [ "," ] [ ";" ] ;
 
 enum_item   = "enum" ident "{" { ident [ "," ] } "}" ;
+
+const_item  = "const" [ ownership ] ident [ ":" type ] "=" expr [ ";" ] ;
 
 use_item    = "use" path [ ";" ] ;
 path        = ident { "." ident } ;
@@ -2631,6 +2693,7 @@ primary    = [ ownership ] unary            (* the ownership is discarded *)
            | "(" expr ")"
            | "[" [ expr { "," expr } ] "]"
            | "{" stmt* "}"
+           | "comptime" ( "{" stmt* "}" | expr )
            | if_expr
            | match_expr ;
 

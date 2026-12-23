@@ -40,6 +40,8 @@ pub const ModuleImport = struct {
 pub const Checker = struct {
     allocator: std.mem.Allocator,
     unit_name: ?[]const u8 = null,
+    /// This is the compiler's own `std.meta`, whose functions are intrinsics.
+    is_compiler: bool = false,
     module: ?*const ast.Module = null,
     imports: []const ModuleImport = &.{},
     import_contexts: std.ArrayList(*Checker) = .empty,
@@ -60,6 +62,9 @@ pub const Checker = struct {
     /// these do not belong on the scope stack.
     structs: std.hash_map.String(ast.StructDef),
     enums: std.hash_map.String(ast.EnumDef),
+    /// Unannotated consts whose type is known, and those being inferred.
+    consts_done: std.hash_map.Auto(*const ast.ConstDef, void) = .empty,
+    consts_pending: std.hash_map.Auto(*const ast.ConstDef, void) = .empty,
 
     /// Declared return type of the function whose body is being checked.
     fn_return: Type = types.t_unit,
@@ -107,6 +112,8 @@ pub const Checker = struct {
         self.loop_labels.deinit(self.allocator);
         self.structs.deinit(self.allocator);
         self.enums.deinit(self.allocator);
+        self.consts_done.deinit(self.allocator);
+        self.consts_pending.deinit(self.allocator);
         self.diagnostics.deinit(self.allocator);
         self.arena_state.deinit();
     }
@@ -169,6 +176,7 @@ pub const Checker = struct {
             .fn_def => |f| f.name,
             .struct_def => |v| v.name,
             .enum_def => |v| v.name,
+            .const_def => |v| v.name,
             .use_decl => "",
         };
     }
@@ -178,8 +186,59 @@ pub const Checker = struct {
             .fn_def => |f| f.is_public,
             .struct_def => |v| v.is_public,
             .enum_def => |v| v.is_public,
+            .const_def => |v| v.is_public,
             .use_decl => false,
         };
+    }
+
+    /// Functions and constants share the value namespace; the rest are types.
+    fn isValue(item: ast.Item) bool {
+        return item.kind == .fn_def or item.kind == .const_def;
+    }
+
+    // -- what the compile-time evaluator reads --------------------------------
+
+    pub fn findConst(self: *const Checker, name: []const u8) ?*const ast.ConstDef {
+        const module = self.module orelse return null;
+        for (module.items) |*item| {
+            if (item.kind == .const_def and std.mem.eql(u8, item.kind.const_def.name, name)) return &item.kind.const_def;
+        }
+        return null;
+    }
+
+    pub fn findFunction(self: *const Checker, name: []const u8) ?*const ast.FnDef {
+        const module = self.module orelse return null;
+        for (module.items) |*item| {
+            if (item.kind == .fn_def and std.mem.eql(u8, item.kind.fn_def.name, name)) return &item.kind.fn_def;
+        }
+        return null;
+    }
+
+    pub fn importedContext(self: *const Checker, qualifier: []const u8) ?*Checker {
+        return self.import_contexts.items[self.importIndex(qualifier) orelse return null];
+    }
+
+    pub const Variant = struct { enum_name: []const u8, name: []const u8, value: i64 };
+
+    pub fn enumVariant(self: *Checker, enum_name: []const u8, name: []const u8) CheckError!?Variant {
+        const def = self.enums.get(enum_name) orelse return null;
+        for (def.variants, 0..) |variant, i| {
+            if (std.mem.eql(u8, variant, name)) return .{ .enum_name = try self.nominalName(def.name), .name = variant, .value = def.variantValue(i) };
+        }
+        return null;
+    }
+
+    /// The checked type of a module constant, `unknown` if it has none.
+    pub fn constType(self: *const Checker, name: []const u8) Type {
+        for (self.scopes.items) |entry| {
+            if (entry.depth == 0 and std.mem.eql(u8, entry.name, name)) return entry.sym.ty;
+        }
+        return types.t_unknown;
+    }
+
+    /// Memory that lives as long as the diagnostics do.
+    pub fn messageArena(self: *Checker) std.mem.Allocator {
+        return self.arena();
     }
 
     fn importedItem(self: *const Checker, qualifier: []const u8, name: []const u8) ?ast.Item {
@@ -304,7 +363,7 @@ pub const Checker = struct {
             for (items[0..i]) |previous| {
                 // Existing type and value tables diagnose duplicates within
                 // their own namespaces; this closes the cross-kind gap.
-                if (previous.kind != .use_decl and (previous.kind == .fn_def) != (item.kind == .fn_def) and std.mem.eql(u8, itemName(previous), name)) {
+                if (previous.kind != .use_decl and isValue(previous) != isValue(item) and std.mem.eql(u8, itemName(previous), name)) {
                     try self.duplicate(item.span, name);
                     break;
                 }
@@ -329,7 +388,7 @@ pub const Checker = struct {
                     try self.enums.put(self.allocator, try self.nominalName(e.name), e);
                     try self.checkEnumValues(item.span, &e);
                 },
-                .fn_def, .use_decl => {},
+                .fn_def, .const_def, .use_decl => {},
             }
         }
 
@@ -363,9 +422,96 @@ pub const Checker = struct {
                         try self.refuseUnitValue(item.span, field_ty);
                     }
                 },
+                .const_def => |c| {
+                    if (c.is_public) if (c.ty) |ty| try self.publicType(ty, item.span);
+                    if (c.ownership != .owned and c.ownership != .copy) {
+                        try self.errf(item.span, "a 'const' is 'copy' or 'owned', not '{s}'", .{@tagName(c.ownership)});
+                    }
+                    try self.declare(item.span, c.name, .{
+                        .ownership = .copy,
+                        .mutable = false,
+                        .ty = if (c.ty) |ty| try self.resolveType(&ty, item.span) else types.t_unknown,
+                    });
+                },
                 else => {},
             }
         }
+        // A const with no written type takes its value's. Every signature and
+        // written type is known by now; other consts are inferred on demand.
+        for (items) |*item| {
+            if (item.kind == .const_def and item.kind.const_def.ty == null) try self.inferConst(&item.kind.const_def);
+        }
+    }
+
+    /// Give an unannotated const its type. Safe to call from inside another
+    /// const's value, whose local names must not be visible here.
+    fn inferConst(self: *Checker, def: *ast.ConstDef) CheckError!void {
+        const index = for (self.scopes.items, 0..) |entry, i| {
+            if (entry.depth == 0 and std.mem.eql(u8, entry.name, def.name)) break i;
+        } else return;
+        if (self.consts_done.contains(def)) return;
+        if (self.consts_pending.contains(def)) {
+            return self.errf(def.value.span, "constant '{s}' depends on itself", .{def.name});
+        }
+        try self.consts_pending.put(self.allocator, def, {});
+        defer _ = self.consts_pending.remove(def);
+
+        const module_len = for (self.scopes.items, 0..) |entry, i| {
+            if (entry.depth != 0) break i;
+        } else self.scopes.items.len;
+        const inner = try self.arena().dupe(Entry, self.scopes.items[module_len..]);
+        const depth = self.depth;
+        self.scopes.shrinkRetainingCapacity(module_len);
+        self.depth = 0;
+        const ty = try self.checkExpr(&def.value);
+        self.depth = depth;
+        try self.scopes.appendSlice(self.allocator, inner);
+
+        try self.checkConstType(def.value.span, ty);
+        if (def.is_public and ty == .enum_type) {
+            // Only a private enum of this module can match here.
+            const at = if (std.mem.indexOfScalar(u8, ty.enum_type, '.')) |dot| dot + 1 else 0;
+            const own = try self.nominalName(ty.enum_type[at..]);
+            if (std.mem.eql(u8, own, ty.enum_type)) try self.publicType(.{ .name = ty.enum_type[at..] }, def.value.span);
+        }
+        self.scopes.items[index].sym.ty = ty;
+        try self.consts_done.put(self.allocator, def, {});
+    }
+
+    fn checkConstType(self: *Checker, span: ast.Span, ty: Type) CheckError!void {
+        if (ty.isUnknown() or ty.isNumeric() or ty == .boolean or ty == .enum_type) return;
+        try self.errf(span, "a 'const' of type {s} is not implemented", .{try self.typeName(ty)});
+    }
+
+    fn checkConst(self: *Checker, def: *ast.ConstDef) CheckError!void {
+        const written = def.ty orelse return; // `inferConst` checked the value
+        const want = try self.resolveTypeQuiet(&written);
+        const actual = try self.checkExprIn(&def.value, want);
+        if (needsTypeError(want, actual, &def.value)) {
+            try self.errf(def.value.span, "cannot initialize a binding of type {s} with a value of type {s}", .{ try self.typeName(want), try self.typeName(actual) });
+        } else try self.checkConstType(def.value.span, want);
+    }
+
+    /// A const has no storage to write to or to lend for writing.
+    fn refuseConstWrite(self: *Checker, target: *const ast.Expr) CheckError!void {
+        const name = ast.rootName(target) orelse return;
+        if (self.isConstName(name)) return self.errf(target.span, "cannot change constant '{s}'", .{name});
+        // `module.NAME`
+        var e = target;
+        while (e.kind == .annotated) e = e.kind.annotated.value;
+        if (e.kind != .field or e.kind.field.base.kind != .ident or self.lookup(name) != null) return;
+        const item = self.importedItem(name, e.kind.field.name) orelse return;
+        if (item.kind == .const_def) try self.errf(target.span, "cannot change constant '{s}.{s}'", .{ name, e.kind.field.name });
+    }
+
+    fn isConstName(self: *const Checker, name: []const u8) bool {
+        var i = self.scopes.items.len;
+        while (i > 0) {
+            i -= 1;
+            const entry = self.scopes.items[i];
+            if (std.mem.eql(u8, entry.name, name)) return entry.depth == 0 and self.findConst(name) != null;
+        }
+        return false;
     }
 
     /// Every variant needs its own Int32 value, or `match` cannot tell two of
@@ -389,6 +535,7 @@ pub const Checker = struct {
     fn checkItem(self: *Checker, item: *ast.Item) CheckError!void {
         switch (item.kind) {
             .fn_def => |*f| try self.checkFn(item.span, f),
+            .const_def => |*c| try self.checkConst(c),
             .struct_def, .enum_def, .use_decl => {},
         }
     }
@@ -553,6 +700,7 @@ pub const Checker = struct {
                 // R14 (immutable assignment) is borrowck's rule. Typecheck only
                 // checks that the value's type matches the target.
                 const target = try self.checkExpr(&a.target);
+                try self.refuseConstWrite(&a.target);
                 const value = try self.checkExprIn(&a.value, target);
                 if (needsTypeError(target, value, &a.value)) {
                     try self.errf(
@@ -610,7 +758,16 @@ pub const Checker = struct {
         }
         switch (expr.kind) {
             .ident => |name| {
-                if (self.lookup(name)) |sym| return sym.ty;
+                if (self.lookup(name)) |sym| {
+                    if (sym.ty.isUnknown() and self.isConstName(name)) {
+                        const def = @constCast(self.findConst(name).?);
+                        if (def.ty == null) {
+                            try self.inferConst(def);
+                            return self.constType(name);
+                        }
+                    }
+                    return sym.ty;
+                }
                 try self.errf(expr.span, "unknown identifier '{s}'", .{name});
                 return types.t_unknown;
             },
@@ -618,6 +775,12 @@ pub const Checker = struct {
             .float => return types.t_float,
             .string => return types.t_string,
             .bool => return types.t_bool,
+            // The type is part of the constant; nothing here can change it.
+            .constant => |c| return types.fromPrimitiveName(c.type_name) orelse .{ .enum_type = c.type_name },
+            .comptime_expr => |*c| {
+                c.slot = if (expected) |want| (if (want.isNumeric()) try self.typeName(want) else null) else null;
+                return try self.checkExprIn(c.value, expected);
+            },
 
             .call => |*c| return try self.checkCall(expr.span, c),
             .binary => |*b| return try self.checkBinary(expr.span, b),
@@ -630,7 +793,10 @@ pub const Checker = struct {
                 switch (u.op) {
                     // `&x` and `&mut x` borrow a place. Ownership is not part
                     // of a type here, so a borrow has its operand's type.
-                    .ref_shared, .ref_exclusive => return operand,
+                    .ref_shared, .ref_exclusive => {
+                        if (u.op == .ref_exclusive) try self.refuseConstWrite(u.operand);
+                        return operand;
+                    },
                     .not => {
                         if (!operand.isUnknown() and operand.tag() != .boolean) {
                             try self.errf(
@@ -743,10 +909,12 @@ pub const Checker = struct {
                     switch (arm.pattern.kind) {
                         // Patterns already carry the signed value. Reject a lossy
                         // comparison before an IR constant can alias another arm.
-                        .int => |n| if (!scrutinee.isUnknown()) {
-                            const target = if (scrutinee.integerBits() != null) scrutinee else types.t_int;
-                            try checkIntegerRange(self, arm.pattern.span, target, n);
-                        },
+                        .int => |n| if (scrutinee.integerBits() != null) {
+                            try checkIntegerRange(self, arm.pattern.span, scrutinee, n);
+                        } else try self.literalPattern(arm.pattern.span, "an integer", scrutinee, false),
+                        .float => try self.literalPattern(arm.pattern.span, "a float", scrutinee, scrutinee == .float or scrutinee == .float32),
+                        .bool => try self.literalPattern(arm.pattern.span, "a Bool", scrutinee, scrutinee == .boolean),
+                        .string => try self.literalPattern(arm.pattern.span, "a String", scrutinee, scrutinee == .string),
                         .enum_variant => |variant| try self.checkEnumPattern(arm.pattern.span, variant, scrutinee),
                         .binding => |name| try self.declare(arm.pattern.span, name, .{
                             .ownership = .copy,
@@ -821,7 +989,7 @@ pub const Checker = struct {
                                 });
                             }
                         },
-                        else => {},
+                        .wildcard => {},
                     }
                     if (arm.guard) |g| {
                         // A guard on a BINDING pattern would have to reference
@@ -863,7 +1031,10 @@ pub const Checker = struct {
                 return result orelse types.t_unit;
             },
 
-            .annotated => |a| return try self.checkExprIn(a.value, expected),
+            .annotated => |a| {
+                if (a.ownership == .exclusive) try self.refuseConstWrite(a.value);
+                return try self.checkExprIn(a.value, expected);
+            },
 
             .wrap => |w| {
                 const want = expected orelse types.t_unknown;
@@ -1059,6 +1230,11 @@ pub const Checker = struct {
         return null;
     }
 
+    fn literalPattern(self: *Checker, span: ast.Span, what: []const u8, scrutinee: Type, fits: bool) CheckError!void {
+        if (fits or scrutinee.isUnknown()) return;
+        try self.errf(span, "{s} pattern cannot match a value of type {s}", .{ what, try self.typeName(scrutinee) });
+    }
+
     fn checkEnumPattern(self: *Checker, span: ast.Span, pattern: @FieldType(ast.Pattern.Kind, "enum_variant"), scrutinee: Type) CheckError!void {
         const pattern_type = if (pattern.enum_name) |name|
             try self.resolveType(&.{ .name = name }, span)
@@ -1110,6 +1286,7 @@ pub const Checker = struct {
                             try self.errf(span, "type '{s}.{s}' cannot be used as a value", .{ qualifier, f.name });
                             break :blk types.t_unknown;
                         },
+                        .const_def => |def| context.constType(def.name),
                         .use_decl => types.t_unknown,
                     };
                 }
@@ -1472,7 +1649,7 @@ fn needsTypeError(expected: Type, actual: Type, value: *const ast.Expr) bool {
     var target = expected;
     var e = value;
     while (true) switch (e.kind) {
-        .annotated => |a| e = a.value,
+        inline .annotated, .comptime_expr => |a| e = a.value,
         .wrap => |w| {
             target = switch (w.ctor) {
                 .some => if (target == .optional) target.optional.* else return true,
@@ -1486,7 +1663,7 @@ fn needsTypeError(expected: Type, actual: Type, value: *const ast.Expr) bool {
     };
     if (target != .float and target != .float32) return true;
     while (true) switch (e.kind) {
-        .annotated => |a| e = a.value,
+        inline .annotated, .comptime_expr => |a| e = a.value,
         .unary => |u| if (u.op == .neg) {
             e = u.operand;
         } else return true,

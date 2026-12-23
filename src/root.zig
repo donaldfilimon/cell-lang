@@ -21,6 +21,7 @@ pub const mlirmit = @import("cell/mlirmit.zig");
 pub const symbols = @import("cell/symbols.zig");
 pub const program = @import("cell/program.zig");
 pub const semantic = @import("cell/semantic.zig");
+pub const @"comptime" = @import("cell/comptime.zig");
 
 pub const load = load_file.load;
 pub const Loaded = load_file.Loaded;
@@ -72,9 +73,13 @@ pub fn analyze(
     tc.diagnostics.source = source;
     try tc.checkModule(module);
 
+    const folded = try foldChecked(&tc, module, true);
     var bc = borrowck.Checker.init(allocator, module.path, source);
     defer bc.deinit();
-    try bc.checkModule(module);
+    if (folded) |f| {
+        try bc.checkModule(module);
+        try bc.checkForced(f.forced);
+    }
 
     try tc.diagnostics.printAll(writer);
     try bc.diagnostics.printAll(writer);
@@ -84,6 +89,17 @@ pub fn analyze(
     errdefer builder.deinit();
     try builder.addUnit(module, source, &tc, &bc);
     return builder.finish();
+}
+
+/// Fold a module that type checks. Null when the borrow checker must not run,
+/// because the module still holds expressions it cannot judge: it would only
+/// add errors that go away with the first one.
+fn foldChecked(tc: *typecheck.Checker, module: *ast.Module, sound: bool) !?@"comptime".Folded {
+    if (sound and !tc.diagnostics.hasErrors()) {
+        const folded = try @"comptime".foldModule(tc, module, .{});
+        return if (folded.ok) folded else null;
+    }
+    return if (try @"comptime".needsFolding(tc, module)) null else .{ .ok = true, .forced = &.{} };
 }
 
 /// Check dependencies in graph order with per-unit diagnostics and direct
@@ -110,6 +126,7 @@ pub fn analyzeGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Wri
         context.* = typecheck.Checker.init(allocator);
         initialized += 1;
         context.diagnostics.source = unit.source;
+        context.is_compiler = unit.is_compiler;
         const imports = try allocator.alloc(typecheck.ModuleImport, unit.imports.len);
         defer allocator.free(imports);
         for (unit.imports, imports) |edge, *import| {
@@ -135,7 +152,7 @@ pub fn analyzeGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Wri
                 .enum_def => |def| if (try dependency.exportedEnum(def.name)) |definition| {
                     try bc.registerImportedEnum(definition.name, definition);
                 },
-                .fn_def, .use_decl => {},
+                .fn_def, .const_def, .use_decl => {},
             };
         }
         for (unit.imports) |edge| {
@@ -161,11 +178,16 @@ pub fn analyzeGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Wri
                         defer allocator.free(key);
                         try bc.registerImportedEnum(key, definition);
                     },
-                    .use_decl => {},
+                    .const_def, .use_decl => {},
                 }
             }
         }
-        try bc.checkModule(&unit.module);
+        // An importer reads this unit's constants, so a unit folds before the
+        // next one is checked, and only when everything below it is sound.
+        if (try foldChecked(context, &unit.module, !failed)) |folded| {
+            try bc.checkModule(&unit.module);
+            try bc.checkForced(folded.forced);
+        }
         try context.diagnostics.printAll(writer);
         try bc.diagnostics.printAll(writer);
         failed = failed or context.diagnostics.hasErrors() or bc.hasErrors();

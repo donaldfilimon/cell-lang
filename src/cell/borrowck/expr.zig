@@ -26,7 +26,7 @@ const branchKeyOf = bk_bindings.branchKeyOf;
 
 pub fn checkExpr(self: *Checker, e: *const ast.Expr) Error!void {
     switch (e.kind) {
-        .int, .float, .string, .bool => {},
+        .int, .float, .string, .bool, .constant => {},
         .ident, .field => {
             if (try self.placeOf(e)) |place| try self.readPlace(place);
         },
@@ -291,7 +291,7 @@ pub fn checkExpr(self: *Checker, e: *const ast.Expr) Error!void {
         .block => |stmts| try self.checkBlockStmts(stmts),
         .if_expr => try self.checkIf(e),
         .match_expr => |*m| try self.checkMatch(m),
-        .annotated => |a| try self.checkExpr(a.value),
+        inline .annotated, .comptime_expr => |a| try self.checkExpr(a.value),
         .wrap => |w| try self.checkWrap(w),
     }
 }
@@ -577,7 +577,7 @@ pub fn valueMayOwn(self: *Checker, e: *const ast.Expr) Error!bool {
         return shape != .no_resources;
     }
     return switch (e.kind) {
-        .int, .float, .string, .bool, .binary, .struct_lit, .list_lit, .call, .index, .wrap => false,
+        .int, .float, .string, .bool, .constant, .comptime_expr, .binary, .struct_lit, .list_lit, .call, .index, .wrap => false,
         .unary => false,
         .annotated => |a| try self.valueMayOwn(a.value),
         .if_expr => |i| (try self.valueMayOwn(i.then_body)) or
@@ -807,7 +807,7 @@ const SetterProof = struct {
     /// returning a Bool is not by itself proof that it has no side effects.
     fn guard(self: SetterProof, e: *const ast.Expr) bool {
         switch (e.kind) {
-            .int, .float, .bool => return true,
+            .int, .float, .bool, .constant => return true,
             .binary => |op| return self.guard(op.left) and self.guard(op.right),
             .unary => |op| return switch (op.op) {
                 .neg, .not, .bit_not => self.guard(op.operand),
@@ -954,7 +954,7 @@ fn freshBuffer(self: *const Checker, e: *const ast.Expr, ty: ast.TypeExpr) bool 
             // whole write too, and the next setter can safely free null.
             if (ty != .list) return false;
             for (items) |item| switch (item.kind) {
-                .int, .bool, .float => {},
+                .int, .bool, .float, .constant => {},
                 else => return false,
             };
             return true;

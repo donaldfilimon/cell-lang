@@ -138,7 +138,26 @@ pub const Expr = struct {
         /// `Some(e)`, `None`, `Ok(e)`, `Err(e)`. `operand` is null exactly
         /// for `None`.
         wrap: struct { ctor: Ctor, operand: ?*Expr },
+        /// `comptime e`. `comptime.zig` replaces the node with a `constant`
+        /// once the module checks, so no backend may meet one. `slot` is the
+        /// numeric type its destination asked for, recorded by typecheck: a
+        /// literal inside takes its width from there.
+        comptime_expr: struct { value: *Expr, slot: ?[]const u8 = null },
+        /// A finished compile-time value. Never parsed.
+        constant: Constant,
     };
+};
+
+/// Unlike a literal, a constant already has its type and adopts no other.
+pub const Constant = struct {
+    /// A primitive's name, or an enum's canonical name.
+    type_name: []const u8,
+    value: union(enum) {
+        int: IntegerLiteral,
+        float: f64,
+        bool: bool,
+        variant: struct { name: []const u8, value: i64 },
+    },
 };
 
 /// A structured match pattern. Enum variants carry no payload in this
@@ -232,6 +251,7 @@ pub const Item = struct {
         fn_def: FnDef,
         struct_def: StructDef,
         enum_def: EnumDef,
+        const_def: ConstDef,
         use_decl: []const u8,
     };
 };
@@ -258,6 +278,16 @@ pub const FnDef = struct {
     params: []Param,
     return_type: ?TypeExpr,
     body: ?[]Stmt,
+    is_public: bool,
+};
+
+/// `const NAME: T = value` at module scope. Folding replaces `value` with its
+/// constant and every use with a copy, so a const has no symbol and no storage.
+pub const ConstDef = struct {
+    name: []const u8,
+    ownership: Ownership,
+    ty: ?TypeExpr,
+    value: Expr,
     is_public: bool,
 };
 
@@ -327,6 +357,7 @@ pub const Module = struct {
                 .fn_def => |f| try writer.print("fn {s}({d} params) public={}\n", .{ f.name, f.params.len, f.is_public }),
                 .struct_def => |s| try writer.print("struct {s} ({d} fields)\n", .{ s.name, s.fields.len }),
                 .enum_def => |e| try writer.print("enum {s} ({d} variants)\n", .{ e.name, e.variants.len }),
+                .const_def => |c| try writer.print("const {s} public={}\n", .{ c.name, c.is_public }),
                 .use_decl => |u| try writer.print("use {s}\n", .{u}),
             }
         }

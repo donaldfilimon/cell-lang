@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: cannot change constant 'A'
+// A constant has no storage to write to.
+const A = 1
+pub fn main() { A = 2 }

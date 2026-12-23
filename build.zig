@@ -48,6 +48,7 @@ pub fn build(b: *std.Build) void {
     exe_mod.addAnonymousImport("cell_rt_header_declarations", .{ .root_source_file = runtime_header_declarations });
     exe_mod.addAnonymousImport("cell_rt_source_declarations", .{ .root_source_file = runtime_source_declarations });
     exe_mod.addAnonymousImport("cell_std_prelude", .{ .root_source_file = b.path("stdlib/prelude.cell") });
+    exe_mod.addAnonymousImport("cell_std_meta", .{ .root_source_file = b.path("stdlib/meta.cell") });
     exe_mod.addCSourceFile(.{
         .file = b.path("runtime/cell_rt.c"),
         .flags = &c_flags,
@@ -129,6 +130,7 @@ pub fn build(b: *std.Build) void {
     test_exe_mod.addAnonymousImport("cell_rt_header_declarations", .{ .root_source_file = runtime_header_declarations });
     test_exe_mod.addAnonymousImport("cell_rt_source_declarations", .{ .root_source_file = runtime_source_declarations });
     test_exe_mod.addAnonymousImport("cell_std_prelude", .{ .root_source_file = b.path("stdlib/prelude.cell") });
+    test_exe_mod.addAnonymousImport("cell_std_meta", .{ .root_source_file = b.path("stdlib/meta.cell") });
     test_exe_mod.addCSourceFile(.{
         .file = b.path("runtime/cell_rt.c"),
         .flags = &c_flags,

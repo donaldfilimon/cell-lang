@@ -39,7 +39,7 @@ cell-lang/
   swift/                      # Swift bridge (CellBridge.swift)
   docs/                       # language specification and ownership rules
   examples/                   # .cell samples, with checkable expectations
-  stdlib/                     # prelude declarations
+  stdlib/                     # prelude and compile-time declarations
 ```
 
 ## Ownership keywords

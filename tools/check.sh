@@ -1252,7 +1252,12 @@ done
 
 for f in examples/rejected/*.cell; do
     want=$(grep -m1 '^// EXPECT:' "$f" | sed 's|^// EXPECT: ||')
-    if $CELL check "$f" > /dev/null 2>&1; then got=currently-accepted; else got=currently-rejected; fi
+    if $CELL check "$f" > "$TMP/rejected.log" 2>&1; then got=currently-accepted; else got=currently-rejected; fi
+    # A file refused for some other reason proves nothing about its rule.
+    want_error=$(sed -n 's|^// EXPECT-ERROR: ||p' "$f")
+    if [ -n "$want_error" ] && ! grep -qF -- "$want_error" "$TMP/rejected.log"; then
+        fail "$f was refused without saying '$want_error'"
+    fi
     if [ "$want" != "$got" ]; then
         fail "$f declares $want but is $got"
     fi

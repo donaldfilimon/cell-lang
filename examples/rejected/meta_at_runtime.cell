@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: runs only at compile time
+// A compiler intrinsic has nothing to call at run time.
+use std.meta
+pub fn main() { meta.set_eval_branch_quota(5) }

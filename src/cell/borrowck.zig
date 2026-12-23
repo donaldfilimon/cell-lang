@@ -548,6 +548,7 @@ pub const Checker = struct {
     pub const msg = bk_scope.msg;
     pub const checkModule = bk_scope.checkModule;
     pub const checkFn = bk_scope.checkFn;
+    pub const checkForced = bk_scope.checkForced;
     pub const pushScope = bk_scope.pushScope;
     pub const popScope = bk_scope.popScope;
     pub const declare = bk_scope.declare;

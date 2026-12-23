@@ -17,6 +17,9 @@ Verified with a binary built by `~/.zvm/bin/zig build -Dswift=false`.
 | `examples/pairing/` | both `geometry.cell` and `geometry.body` must **pass** now that stem pairing is implemented | `geometry.body` failing means pairing regressed |
 | `examples/signatures/` | signature fixtures with no `main`: each must **pass** `cell check`, and gate stage 10 compares the declared signatures every backend emits for it against C's | a backend changed a calling convention, or a pinned disagreement closed |
 
+A rejected file may also carry `// EXPECT-ERROR: text`. The gate then requires
+that text in the output, so a file refused for another reason fails.
+
 ## Running the checks
 
 `tests/` is a separate directory of whole programs `cell test` runs; see
@@ -452,6 +455,15 @@ compiler/runtime tests and abort before performing a shift.
 `integer_overflow.cell` checks integer results exactly at each limit, and
 `float_nan.cell` checks every comparison against NaN, on all three backends.
 `float_literals.cell` checks that extreme float literals keep their value.
+
+`comptime_scalar.cell` runs functions while compiling and compares several
+answers with the same call at run time. `comptime_positions.cell` uses a
+constant in every value position. `modules/constants.cell` uses constants
+and functions of an imported module that way and prints `123`. The
+`rejected/comptime_*.cell`, `rejected/const_*.cell` and
+`rejected/meta_at_runtime.cell` files pin one refusal each, including the loop
+and call limits. `rejected/pattern_type.cell` pins a literal pattern whose type
+differs from the value it is compared with.
 
 `integer_division.cell` checks truncating `/` and dividend-signed `%` across
 signed, unsigned and narrow integers on all three backends.

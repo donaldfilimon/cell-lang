@@ -91,6 +91,16 @@ pub fn checkModule(self: *Checker, module: *const ast.Module) Error!void {
     }
 }
 
+/// Check expressions that ran at compile time. Folding took them out of the
+/// module, and ownership rules hold there too.
+pub fn checkForced(self: *Checker, forced: []const ast.Expr) Error!void {
+    for (forced) |e| {
+        var body = [_]ast.Stmt{.{ .kind = .{ .expr = e }, .span = e.span }};
+        const f: ast.FnDef = .{ .name = "comptime", .params = &.{}, .return_type = null, .body = &body, .is_public = false };
+        try self.checkFn(e.span, &f);
+    }
+}
+
 pub fn checkFn(self: *Checker, span: Span, f: *const ast.FnDef) Error!void {
     self.fn_return_borrow = null;
     self.fn_return_owned = null;

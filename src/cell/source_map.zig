@@ -6,6 +6,7 @@ pub fn attach(module: *ast.Module, source: []const u8) void {
         mark(&item.span, module.path, source);
         switch (item.kind) {
             .fn_def => |*def| if (def.body) |body| statements(body, module.path, source),
+            .const_def => |*def| expression(&def.value, module.path, source),
             .struct_def, .enum_def, .use_decl => {},
         }
     }
@@ -39,7 +40,7 @@ fn statements(body: []ast.Stmt, path: []const u8, source: []const u8) void {
 fn expression(expr: *ast.Expr, path: []const u8, source: []const u8) void {
     mark(&expr.span, path, source);
     switch (expr.kind) {
-        .ident, .int, .float, .string, .bool => {},
+        .ident, .int, .float, .string, .bool, .constant => {},
         .call => |*call| {
             expression(call.callee, path, source);
             for (call.args) |*arg| expression(arg, path, source);
@@ -49,7 +50,7 @@ fn expression(expr: *ast.Expr, path: []const u8, source: []const u8) void {
             expression(binary.right, path, source);
         },
         .unary => |*unary| expression(unary.operand, path, source),
-        .annotated => |*annotated| expression(annotated.value, path, source),
+        inline .annotated, .comptime_expr => |*annotated| expression(annotated.value, path, source),
         .field => |*field| expression(field.base, path, source),
         .index => |*index| {
             expression(index.base, path, source);

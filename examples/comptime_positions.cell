@@ -1,0 +1,40 @@
+// EXPECT-OUTPUT-ESCAPED: 3\n3\n3\n3\n6\n3\n3\n3\n3\n1\n1\n1
+// A constant is a plain value wherever a value may stand, owned slots included.
+pub fn print_int(copy value: Int);
+
+const N = 3
+const PART: Float32 = 0.1
+
+struct Box { copy size: Int }
+
+fn result() -> Int { return N }
+fn tail() -> Int { return { N } }
+fn chosen(copy flag: Bool) -> Int { return if flag { N } else { 1 } }
+fn some() -> Int? { return Some(N) }
+fn fine() -> Result<Int, Int32> { return Ok(N) }
+fn keep(owned value: Int) -> Int { return value + N }
+fn half(copy value: Float32) -> Float32 { return value }
+fn early(copy flag: Bool) -> Int {
+    let copy value: Int = { if flag { return N } 4 }
+    return value
+}
+fn digit(copy flag: Bool) -> Int { if flag { return 1 } return 0 }
+
+pub fn main() {
+    print_int(result())
+    print_int(tail())
+    print_int(chosen(true))
+    print_int(match some() { Some(x) => x, None => 0 })
+    print_int(keep(N))
+    print_int(match fine() { Ok(x) => x, Err(_) => 0 })
+    let owned box = Box { size: N }
+    print_int(box.size)
+    let owned items = [N, 1]
+    print_int(match items[0] { Some(x) => x, None => 0 })
+    // A `return` inside an initializer leaves the function, also here.
+    print_int(comptime early(true))
+    // A Float32 literal is rounded the same way in every position.
+    print_int(digit(half(0.1) == half(PART)))
+    print_int(digit(half(-0.1) == comptime half(-0.1)))
+    print_int(digit(comptime half(0.1) == PART))
+}

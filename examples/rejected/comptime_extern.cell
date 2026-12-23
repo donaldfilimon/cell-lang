@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: is an external function
+// An external function has no body to run while compiling.
+pub fn print_int(copy value: Int);
+pub fn main() { comptime print_int(3) }

@@ -125,8 +125,8 @@ Each step ends with a clean `tools/check.sh` and a commit on `main`.
 1. [x] NaN `!=` agrees on C, LLVM and MLIR.
 2. [x] Integer `+ - *` and negation panic on overflow on every backend.
 3. [x] `src/cell/semantic.zig` retains checked types, declarations and facts.
-4. [ ] Scalar evaluator: `comptime expr`, `comptime { }` and module `const`.
-5. [ ] Limits, refused effects and forcing-site diagnostics.
+4. [x] Scalar evaluator: `comptime expr`, `comptime { }` and module `const`.
+5. [x] Limits, refused effects and forcing-site diagnostics.
 6. [ ] `comptime` parameters, `Type` and per-instance specialization.
 7. [ ] Aggregates, frozen recipes and `meta.instantiate`.
 

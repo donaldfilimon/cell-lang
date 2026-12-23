@@ -299,6 +299,23 @@ pub fn emitExpr(self: *Generator, e: *const ast.Expr, indent: usize) EmitError!v
         .float => |v| try self.emitFloat(v),
         .string => |s| try self.emitStringLiteral(s),
         .bool => |b| try out.writeAll(if (b) "true" else "false"),
+        .constant => |c| switch (c.value) {
+            // The cast keeps the operand's type for whatever reads this.
+            .int => |v| {
+                try out.print("(({s})", .{(try self.namedType(c.type_name)).text});
+                try cg_helpers.writeInteger(out, v);
+                try out.writeAll(")");
+            },
+            .float => |v| {
+                try out.print("(({s})", .{(try self.namedType(c.type_name)).text});
+                try self.emitFloat(v);
+                try out.writeAll(")");
+            },
+            .bool => |v| try out.writeAll(if (v) "true" else "false"),
+            .variant => |v| try out.print("cell_{s}_{s}", .{ c.type_name, v.name }),
+        },
+        // Only an unchecked module gets here. Undeclared, so cc refuses it.
+        .comptime_expr => try out.writeAll("cell_comptime_not_evaluated"),
         .call => |c| try self.emitCall(c, indent),
         .binary => |b| {
             try out.writeAll("(");

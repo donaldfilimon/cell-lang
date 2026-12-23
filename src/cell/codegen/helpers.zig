@@ -374,7 +374,7 @@ pub fn branchKey(e: *const ast.Expr) usize {
 pub fn exprUses(e: *const ast.Expr, name: []const u8) bool {
     return switch (e.kind) {
         .ident => |n| eq(n, name),
-        .int, .float, .string, .bool => false,
+        .int, .float, .string, .bool, .constant => false,
         .call => |c| blk: {
             if (exprUses(c.callee, name)) break :blk true;
             for (c.args, 0..) |_, i| {
@@ -412,7 +412,7 @@ pub fn exprUses(e: *const ast.Expr, name: []const u8) bool {
             }
             break :blk false;
         },
-        .annotated => |a| exprUses(a.value, name),
+        inline .annotated, .comptime_expr => |a| exprUses(a.value, name),
         .wrap => |w| if (w.operand) |o| exprUses(o, name) else false,
     };
 }
@@ -431,7 +431,7 @@ pub fn collectIdents(arena: std.mem.Allocator, e: *const ast.Expr, set: *std.Arr
             try set.append(arena, n);
             added = true;
         },
-        .int, .float, .string, .bool => {},
+        .int, .float, .string, .bool, .constant => {},
         .call => |c| {
             if (try collectIdents(arena, c.callee, set)) added = true;
             for (c.args, 0..) |_, i| if (try collectIdents(arena, &c.args[i], set)) {
@@ -474,7 +474,7 @@ pub fn collectIdents(arena: std.mem.Allocator, e: *const ast.Expr, set: *std.Arr
                 added = true;
             };
         },
-        .annotated => |a| if (try collectIdents(arena, a.value, set)) {
+        inline .annotated, .comptime_expr => |a| if (try collectIdents(arena, a.value, set)) {
             added = true;
         },
         .wrap => |w| if (w.operand) |o| {

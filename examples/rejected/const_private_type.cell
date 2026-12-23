@@ -1,0 +1,6 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: exposes private type 'Color'
+// An inferred constant type follows the same visibility rule as a written one.
+enum Color { Red }
+pub const FIRST = Color.Red
+pub fn main() { }

@@ -67,6 +67,7 @@ pub const Decl = struct {
         function: struct { params: []const Param, ret: TypeId, ret_ownership: ast.Ownership, has_body: bool },
         structure: []const Field,
         enumeration: []const Variant,
+        constant: TypeId,
     };
 };
 
@@ -178,6 +179,7 @@ pub const Builder = struct {
                 .fn_def => |f| .{ f.name, f.is_public },
                 .struct_def => |s| .{ s.name, s.is_public },
                 .enum_def => |e| .{ e.name, e.is_public },
+                .const_def => |c| .{ c.name, c.is_public },
                 .use_decl => continue,
             };
             const id: DeclId = @fromBackingInt(@intCast(self.decls.items.len));
@@ -190,7 +192,7 @@ pub const Builder = struct {
                 .end = item.span.end,
                 .kind = .{ .structure = &.{} },
             });
-            if (item.kind != .fn_def) {
+            if (item.kind == .struct_def or item.kind == .enum_def) {
                 const canonical = if (checker.unit_name) |prefix|
                     try std.fmt.allocPrint(a, "{s}.{s}", .{ prefix, name })
                 else
@@ -203,6 +205,7 @@ pub const Builder = struct {
         for (module.items) |item| {
             const kind: Decl.Kind = switch (item.kind) {
                 .use_decl => continue,
+                .const_def => |c| .{ .constant = try self.internType(checker.constType(c.name)) },
                 .fn_def => |f| blk: {
                     const params = try a.alloc(Param, f.params.len);
                     for (f.params, params) |p, *out| out.* = .{

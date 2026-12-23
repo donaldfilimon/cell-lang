@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: no match arm accepts
+// A match with no arm for the value panics at run time.
+fn pick(copy n: Int) -> Int { return match n { 1 => 10, 2 => 20 } }
+pub fn main() { let copy x = comptime pick(3) }

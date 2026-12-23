@@ -1,0 +1,7 @@
+// Compiler intrinsics. `comptime.zig` implements them, so they have no symbol
+// and no runtime form: each may be called only while evaluating `comptime`.
+// Signatures here and `Evaluator.intrinsic` change together.
+
+// Let the current compile-time request run up to `count` loop iterations
+// after the first ones, over all its loops. Never lowers the limit.
+pub fn set_eval_branch_quota(copy count: Int);

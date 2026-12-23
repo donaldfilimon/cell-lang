@@ -444,6 +444,9 @@ pub const Unit = struct {
     source: []const u8,
     imports: []Import,
     is_entry: bool,
+    /// Declares compiler intrinsics. No source file can set this, whatever it
+    /// is called. Such a unit is checked but never emitted.
+    is_compiler: bool = false,
 };
 
 pub const Import = struct {
@@ -452,7 +455,7 @@ pub const Import = struct {
     span: ast.Span,
 };
 
-pub const StdModule = struct { name: []const u8, source: []const u8 };
+pub const StdModule = struct { name: []const u8, source: []const u8, is_compiler: bool = false };
 pub const GraphOptions = struct {
     module_roots: []const []const u8 = &.{},
     std_modules: []const StdModule = &.{},
@@ -610,6 +613,7 @@ const GraphBuilder = struct {
             .source = loaded.source,
             .imports = try imports.toOwnedSlice(self.allocator),
             .is_entry = is_entry,
+            .is_compiler = resolved == .embedded and resolved.embedded.is_compiler,
         });
         try self.seen.put(self.allocator, identity, index);
         return index;

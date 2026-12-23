@@ -1,0 +1,7 @@
+// Constants cross a module boundary by value; nothing here is linked.
+pub enum Mode { Slow = 3, Fast = 9 }
+const STEP = 4
+pub const RATE = STEP * STEP
+pub const DEFAULT = Mode.Fast
+pub fn rate() -> Int { return RATE }
+pub fn scale(copy n: Int) -> Int { return n * RATE }

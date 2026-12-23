@@ -1,0 +1,8 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: is a runtime value
+// A compile-time call cannot read a value that exists only at run time.
+fn twice(copy n: Int) -> Int { return n * 2 }
+pub fn main() {
+    let copy x = 4
+    let copy y = comptime twice(x)
+}

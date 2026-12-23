@@ -872,7 +872,7 @@ const Lowerer = struct {
                     .ret = if (f.return_type) |*rt| self.resolve(rt) else types.t_unit,
                     .ret_ownership = returnOwnership(f.return_type),
                 }),
-                .use_decl => {},
+                .const_def, .use_decl => {},
             }
         }
 
@@ -1459,7 +1459,7 @@ const Lowerer = struct {
     fn astExprUses(e: *const ast.Expr, name: []const u8) bool {
         return switch (e.kind) {
             .ident => |n| std.mem.eql(u8, n, name),
-            .int, .float, .string, .bool => false,
+            .int, .float, .string, .bool, .constant => false,
             .call => |c| blk: {
                 if (astExprUses(c.callee, name)) break :blk true;
                 for (c.args, 0..) |_, i| {
@@ -1498,7 +1498,7 @@ const Lowerer = struct {
                 }
                 break :blk false;
             },
-            .annotated => |a| astExprUses(a.value, name),
+            inline .annotated, .comptime_expr => |a| astExprUses(a.value, name),
             .wrap => |w| if (w.operand) |o| astExprUses(o, name) else false,
         };
     }
@@ -2079,8 +2079,22 @@ const Lowerer = struct {
     fn lowerExprIn(self: *Lowerer, e: *const ast.Expr, expected: ?Ty) LowerError!Expr {
         switch (e.kind) {
             .int => |v| return self.lowerIntLiteral(e.span, v, expected),
-            .float => |v| return self.lit(e.span, types.t_float, .{ .float_const = v }),
+            // A literal takes the destination's width, rounded once.
+            .float => |v| return if (expected != null and expected.? == .float32)
+                self.lit(e.span, types.t_float32, .{ .float_const = @as(f32, @floatCast(v)) })
+            else
+                self.lit(e.span, types.t_float, .{ .float_const = v }),
             .bool => |v| return self.lit(e.span, types.t_bool, .{ .bool_const = v }),
+            .constant => |c| return switch (c.value) {
+                .int => |v| self.lit(e.span, types.fromPrimitiveName(c.type_name).?, .{ .int_const = v }),
+                .float => |v| self.lit(e.span, types.fromPrimitiveName(c.type_name).?, .{ .float_const = v }),
+                .bool => |v| self.lit(e.span, types.t_bool, .{ .bool_const = v }),
+                .variant => |v| self.lit(e.span, .{ .enum_type = c.type_name }, .{ .enum_const = .{ .enum_name = c.type_name, .variant = v.name, .value = v.value } }),
+            },
+            .comptime_expr => {
+                try self.cannotLower(e.span, "a compile-time expression that was never evaluated");
+                return self.lit(e.span, types.t_unknown, .{ .int_const = 0 });
+            },
             // A literal is a borrowed view of static bytes.
             .string => |v| return .{ .ty = types.t_string, .span = e.span, .kind = .{ .string_const = v }, .own = .shared },
 
@@ -2159,7 +2173,7 @@ const Lowerer = struct {
                 // Fold every leading sign together. The magnitude of Int.min
                 // cannot stand alone as a positive default Int.
                 if (e.integerLiteral()) |v| return self.lowerIntLiteral(e.span, v, expected);
-                const operand = try self.box(try self.lowerExpr(u.operand));
+                const operand = try self.box(try self.lowerExprIn(u.operand, if (u.op == .neg) expected else null));
                 if (u.op == .bit_not and integerBitWidth(operand.ty) == null) {
                     try self.cannotLower(e.span, "integer operand required for bitwise complement");
                     return self.lit(e.span, types.t_unknown, .{ .unresolved_ref = "integer operator" });

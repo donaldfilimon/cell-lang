@@ -1,0 +1,91 @@
+// EXPECT-OUTPUT-ESCAPED: 55\n377\n120\n-56\n15\n2\n7\n1\n1\n3\n10\n42\n-128\n111\n5000
+// `comptime` runs ordinary functions while compiling. Each line that calls
+// a function twice compares the compiled answer with the runtime one.
+use std.meta
+pub fn print_int(copy value: Int);
+
+enum Color { Red = 2, Green = 5, Blue }
+
+// Constants may be used before they are declared and may use each other.
+const LIMIT = BASE + 5
+const BASE: Int = 10
+const TINY: Int8 = -128
+const HALF: Float32 = 0.5
+const FAVORITE = pick(LIMIT)
+pub const copy ANSWER: Int = comptime fib(10)
+
+fn fib(copy n: Int) -> Int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn factorial(copy n: Int) -> Int {
+    var total = 1
+    var i = 1
+    while i <= n {
+        total = total * i
+        i = i + 1
+    }
+    return total
+}
+
+fn count(copy n: Int) -> Int {
+    var i = 0
+    while i < n { i = i + 1 }
+    return i
+}
+
+fn pick(copy n: Int) -> Color {
+    return match n { 15 => Color.Green, _ => Color.Red }
+}
+
+fn code(copy c: Color) -> Int {
+    return match c { Red => 1, Green => 2, Blue => 3 }
+}
+
+fn wrap(copy a: Int8, copy b: Int8) -> Int8 { return a << b }
+
+fn search(copy limit: Int) -> Int {
+    var hits = 0
+    outer: for i in 0..limit {
+        for j in 0..limit {
+            if j > i { continue :outer }
+            if i * j == 42 { break :outer }
+            if (i + j) % 7 == 0 { hits = hits + 1 }
+        }
+    }
+    return hits
+}
+
+fn narrow(copy value: Int8) -> Bool { return value == TINY }
+fn digit(copy condition: Bool) -> Int { if condition { return 1 } return 0 }
+
+pub fn main() {
+    print_int(ANSWER)
+    print_int(comptime fib(14))
+    print_int(comptime factorial(5))
+    let copy shifted: Int8 = comptime wrap(50, 2)
+    if shifted == wrap(50, 2) { print_int(-56) }
+    print_int(LIMIT)
+    print_int(code(FAVORITE))
+    let copy block: Int = comptime {
+        var n = 0
+        while true { n = n + 1 if n == 7 { break } }
+        n
+    }
+    print_int(block)
+    print_int(digit(comptime search(9) == search(9)))
+    print_int(digit(HALF * HALF == comptime HALF * HALF))
+    print_int(comptime code(Color.Blue))
+    // A local name hides a constant, with a warning.
+    let copy inner = { let copy LIMIT = BASE LIMIT }
+    print_int(inner)
+    print_int(1 + comptime factorial(4) + 17)
+    if narrow(TINY) { print_int(-128) }
+    var bits = digit(comptime 0.1 + 0.2 != 0.3)
+    bits = bits * 10 + digit(comptime (0.0 / 0.0) != (0.0 / 0.0))
+    bits = bits * 10 + digit(comptime -7 / 2 == -3 && -7 % 2 == -1)
+    print_int(bits)
+    // 1000 loop iterations are allowed unless the code asks for more.
+    print_int(comptime { meta.set_eval_branch_quota(6000) count(5000) })
+}

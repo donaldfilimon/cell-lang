@@ -34,12 +34,13 @@ pub fn decideSymbols(allocator: std.mem.Allocator, graph: *const load.Graph, wri
     defer claims.deinit(allocator);
     // The caller's arena owns result entries, spellings and ABI descriptions.
     for (graph.units, 0..) |unit, unit_index| {
+        if (unit.is_compiler) continue;
         for (unit.module.items, 0..) |item, item_index| {
             const name, const kind: Kind, const bodyless, const public = switch (item.kind) {
                 .fn_def => |f| .{ f.name, .function, f.body == null, f.is_public },
                 .struct_def => |s| .{ s.name, .structure, false, s.is_public },
                 .enum_def => |e| .{ e.name, .enumeration, false, e.is_public },
-                .use_decl => continue,
+                .const_def, .use_decl => continue,
             };
             const symbol = if (bodyless and eql(name, "assert") and item.kind.fn_def.params.len == 2)
                 "cell_assert_msg"

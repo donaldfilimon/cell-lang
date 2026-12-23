@@ -1,0 +1,6 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: after it was moved
+// Ownership rules hold inside a forced expression too.
+struct Box { copy size: Int }
+fn take(owned value: Int) -> Int { return value }
+pub fn main() { let copy x = comptime { let owned a = 1 let owned b = a a + b } }
