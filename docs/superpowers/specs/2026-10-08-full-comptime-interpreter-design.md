@@ -1,15 +1,17 @@
 # Full Cell compile-time interpreter
 
-Created: 2026-10-08. Revised: 2026-10-09.
-Status: Draft / Proposed. Donald selected full interpreter design before a scalar
-constant implementation on 2026-10-08. This document requests design review;
-it is not an implementation plan or a claim of current language support.
+Created: 2026-10-08. Revised: 2026-12-23.
+Status: Design approved by Donald on 2026-12-23; implementation Proposed. The
+approval covers the syntax, checked integer overflow at run time, explicit
+`meta.instantiate` for owned results, and the default limits. The ordered steps
+are in the [active plan](../plans/2026-10-08-zig-parity-selfhost.md). This is
+not a claim of current language support.
 
 ## Intent and acceptance
 
 Provide Zig-master-equivalent compile-time capabilities while preserving
 Cell's syntax and ownership contracts. The installed reference is Zig
-`0.18.0-dev.120+9fe22a29b`, its local language reference and the reproducible
+`0.18.0-dev.1936+475c4cee8`, its local language reference and the reproducible
 inventory described in [ZIG-PARITY.md](../../ZIG-PARITY.md).
 
 Compile-time execution must support ordinary Cell functions, control flow,
@@ -54,13 +56,13 @@ semantic equivalence is demonstrated.
 ## Verified integration boundaries and prerequisites
 
 The following are source observations from the working checkout on 2026-10-09,
-not execution receipts. Repository guidance includes historical claims that
+rechecked by name at `1c038b1` on 2026-12-23, not execution receipts. Repository guidance includes historical claims that
 predate the live module graph and integer work; the source below is the basis
 for this revision. Recheck these boundaries before implementation.
 
 | Boundary | Current source evidence | Required migration / acceptance gate |
 | --- | --- | --- |
-| Parser and AST | `parser.Parser.parseItem`, `parseFn`, `parseType`, `intFromPrev`, `floatFromPrev`; `ast.Item.Kind`, `TypeExpr`, `Expr.Kind`, `Param` | Add phase independently of ownership, module constants, dependent type expressions and lossless literal tokens. Extend dump, clone, visitors, pairing and error recovery together. Existing numeric AST stores `i64`/`f64`; merely adding evaluator big integers cannot recover lost input. |
+| Parser and AST | `parser.Parser.parseItem`, `parseFn`, `parseType`, `intFromPrev`, `floatFromPrev`; `ast.Item.Kind`, `TypeExpr`, `Expr.Kind`, `Param` | Add phase independently of ownership, module constants, dependent type expressions and lossless literal tokens. Extend dump, clone, visitors, pairing and error recovery together. Existing numeric AST stores `i65`/`f64`; merely adding evaluator big integers cannot recover lost input. |
 | Checked program lifetime | `root.check` and `root.checkGraph` destroy `typecheck.Checker` instances; `Checker.checkExpr` returns arena-backed `types.Type` | Introduce a snapshot-owned checked result. No retained pointer may reference a destroyed checker, source arena or diagnostic bag. Keep old public check entry points as wrappers over the new service. |
 | Type identity | `types.Type` is not interned, uses nominal names and structurally permissive `compatible` | Introduce `TypeId` and nominal `DeclId`; do not reuse recovery compatibility for executable type equality. Unknown/opaque recovery is not permission to evaluate or reflect layout. |
 | Module and linkage identity | `load.Unit.identity`, `GraphBuilder.visit`, `symbols.decideSymbols`, `program.compose` | Keep canonical file identity, visibility and existing import-cycle refusal. Build stable declarations before C-symbol decisions; preserve source spans across composition. Import cycles remain `ImportCycle`, distinct from evaluator dependency cycles and legal function recursion within an acyclic graph. |
@@ -265,7 +267,7 @@ reference semantics requires a deliberate language/ABI migration and fixtures.
 Values are explicit tagged data: arbitrary-precision compile-time integer,
 compile-time float, fixed-width numeric, Boolean, enum/tagged value, aggregate,
 function, type, abstract reference and resource handle. Preserve literal
-spelling until numeric parsing into this model: current AST `i64`/`f64`
+spelling until numeric parsing into this model: current AST `i65`/`f64`
 storage cannot represent the intended numeric parity. Numeric conversion,
 overflow, shift, NaN and rounding contracts are target-aware. Host Zig integer
 or floating arithmetic is not the specification. The eventual Cell arithmetic
@@ -667,14 +669,13 @@ ready: fixed arrays/vectors, payload patterns, general pointer/slice layouts,
 indexed places, iteration, error propagation, defer and generated declaration
 syntax still require the named language/type/ownership contracts. Gate 1 and
 A16 must close those prerequisites before their implementation slices proceed.
-The whole interpreter remains Draft / Proposed until all acceptance gates close;
-this revision records no approval.
+The implementation remains Proposed until all acceptance gates close.
 
 Review the semantic representation, proposed syntax, specialization/selected
 branch rules, numeric model, ownership/constant promotion, effect services and
-budgets together. Approval permits writing the detailed implementation plan;
-it does not certify any feature or authorize publication. No commits, pushes,
-new dependencies or deployment changes are part of this design.
+budgets together. The 2026-12-23 approval authorizes the ordered steps in the
+active plan; it does not certify any feature or authorize publication, pushes,
+new dependencies or deployment.
 
 ## Revision summary (2026-10-09)
 

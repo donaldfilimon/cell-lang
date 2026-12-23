@@ -107,8 +107,8 @@ No product code changed or full code gate was rerun for this documentation work.
    scalar/control-flow features, SIMD, atomics/threading, and cleanup parity.
    Donald selected full `comptime` interpreter design before a scalar-only
    constant implementation on 2026-10-08. The Proposed design is
-   [full comptime interpreter](../specs/2026-10-08-full-comptime-interpreter-design.md);
-   written design review precedes its detailed implementation plan.
+   [full comptime interpreter](../specs/2026-10-08-full-comptime-interpreter-design.md),
+   approved 2026-12-23. Its steps are listed below.
 4. Provide installed-stdlib-equivalent capabilities and build/target/package
    tooling, with bounded resource behavior and explicit unsupported cases.
 5. Bootstrap and compare a Cell-written compiler/analysis/library implementation;
@@ -118,4 +118,18 @@ No product code changed or full code gate was rerun for this documentation work.
 7. Run native macOS/Linux/Windows qualification against identical source and
    toolchain manifests. Only then report complete parity and self-hosting.
 
-No commits, pushes, release publication, or deployment have been authorized.
+## Comptime steps (approved 2026-12-23)
+
+Each step ends with a clean `tools/check.sh` and a commit on `main`.
+
+1. [ ] NaN `!=` agrees on C, LLVM and MLIR.
+2. [ ] Integer `+ - *` and negation panic on overflow on every backend.
+3. [ ] `src/cell/semantic.zig` retains checked types, declarations and facts.
+4. [ ] Scalar evaluator: `comptime expr`, `comptime { }` and module `const`.
+5. [ ] Limits, refused effects and forcing-site diagnostics.
+6. [ ] `comptime` parameters, `Type` and per-instance specialization.
+7. [ ] Aggregates, frozen recipes and `meta.instantiate`.
+
+The design's P01-P11 contracts follow in a separate plan.
+
+No pushes, release publication, or deployment have been authorized.
