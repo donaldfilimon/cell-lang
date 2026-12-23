@@ -15,14 +15,13 @@ backend may not have emitted, and execute.
 `.cell` file and it runs that program through every backend and reports what
 each one printed.
 
-All paths below are relative to the repository root. Verified 2026-09-07 on
-Darwin arm64, Apple clang 21.0.0; zig pin bumped to `0.18.0-dev.1708+99ab0934a` (2026-12-18).
+All paths below are relative to the repository root. Darwin arm64. The Zig pin
+is `.minimum_zig_version` in `build.zig.zon`; read it there.
 
 ## Prerequisites
 
-- **Zig master.** `build.zig.zon` pins `.minimum_zig_version =
-  "0.18.0-dev.1708+99ab0934a"`. On this machine that is `~/.zvm/bin/zig`, which
-  is on PATH as `zig`. A release Zig will not build this.
+- **Zig master**, the exact build pinned in `build.zig.zon`. On this machine it
+  is `~/.zvm/bin/zig`, on PATH as `zig`. A release Zig will not build this.
 - **A C compiler as `cc`.** Apple clang is what was used here. Needed for the
   runtime and for every emitted program.
 - **Homebrew LLVM, only for the MLIR backend.** `mlir-opt`, `mlir-translate`
@@ -132,9 +131,8 @@ anything, which is why the driver exists.
 tools/check.sh
 ```
 
-That is the project gate and its exit code is the verdict: build, unit tests
-with the count printed, the four corpus contracts, LLVM-versus-MLIR verdict
-agreement on every example, and execution of a fixed set of programs.
+That is the project gate and its exit code is the verdict. `AGENTS.md` lists
+its stages.
 
 **`tools/check.sh` and `driver.sh` answer different questions.** check.sh asks
 "is the repository green" over a fixed set with hardcoded expected answers.
@@ -177,16 +175,13 @@ zig test src/root.zig 2>&1 | tail -1  # the count
   driver.
 - **`--test-filter` fails toward a false green here.** `src/root.zig` contains an
   anonymous `test { refAllDecls(@This()); }`, which has no name for a filter to
-  exclude, so it always runs. A filter matching nothing prints `All 1 tests
-  passed` at exit 0, not `All 0`. Check that the named test you asked for appears
+  exclude, so it always runs. A filter matching nothing still runs the
+  unnamed blocks and prints `All 2 tests passed.` at exit 0, not `All 0`. Check that the named test you asked for appears
   in the output.
 - **A green `zig build test` says nothing about the language.** It does not run a
   single `.cell` program. Use the driver or `tools/check.sh`.
-- **`tools/check.sh` executes only four programs.** It checks that LLVM and MLIR
-  agree on the emit VERDICT for every example, which is not the same as checking
-  that the emitted MLIR actually lowers. A sweep of the whole corpus with this
-  driver found `examples/borrows.cell` emitting MLIR that `mlir-opt` then
-  refuses, which no gate stage covers.
+- **`tools/check.sh` runs a fixed set of programs.** For any other file, run
+  the driver; emit and lowering checks do not show what a program prints.
 
 ## Troubleshooting
 

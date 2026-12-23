@@ -2361,7 +2361,7 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | `_` reserved as a wildcard outside patterns | designed, not implemented |
 | Unicode identifiers | designed, not implemented |
 | Keywords (43 in the lexer's table) | implemented |
-| Reserved words that are lexed and NOT implemented (`for`, `async`, `await`, `defer`, `impl`, `trait`, ...) | designed, not implemented |
+| Reserved words that are lexed and NOT implemented (`async`, `await`, `defer`, `impl`, `trait`, ...) | designed, not implemented |
 | `loop` | implemented 2026-09-22: parses as `while true` (7.6) |
 | `while` | implemented: it was in this row as a reserved word long after loops landed |
 | Decimal integer literal | implemented |
@@ -2480,7 +2480,7 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | Return-type checking | implemented |
 | Expression statement | implemented |
 | Unused-result diagnostic | designed, not implemented |
-| Loops and `break` / `continue` | implemented: `while`, `loop`, `break`, `continue` and labels on all three backends (FEATURES.md FLOW-02/FLOW-03); `for` remains reserved |
+| Loops and `break` / `continue` | implemented: `while`, `loop`, Int range `for`, `break`, `continue` and labels on all three backends (FEATURES.md FLOW-02/FLOW-03); collection iteration is absent |
 | `loop`, loop labels, `break :label` / `continue :label` | implemented 2026-09-22 on all three backends (7.6, 7.7) |
 
 ### Items
