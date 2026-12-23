@@ -9,8 +9,9 @@
 // Scalar only: string literals and `str_len` on a borrowed view. All three
 // backends already lower that shape (see examples/backends.cell and the LLVM
 // `cell_str` materialization tests). Byte and Unicode escapes are covered
-// by string_unicode.cell. Raw, interpolated and multi-line strings remain
-// absent; those are LEX-03.
+// by string_unicode.cell and Zig-style multiline strings by
+// multiline_strings.cell. Raw and interpolated strings remain absent; those
+// are LEX-03.
 // EXPECT-OUTPUT: 11
 
 pub fn print_int(copy value: Int);

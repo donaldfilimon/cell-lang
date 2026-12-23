@@ -116,6 +116,7 @@ pub const TokenKind = enum {
     int,
     float,
     string,
+    multiline_string,
     // special
     eof,
     invalid,
@@ -301,6 +302,7 @@ pub const Lexer = struct {
         }
 
         if (c == '"') return self.lexString(start, line, column);
+        if (c == '\\' and self.peek(1) == '\\') return self.lexMultilineString(start, line, column);
         if (std.ascii.isDigit(c)) return self.lexNumber(start, line, column);
         if (isIdentStart(c)) return self.lexIdent(start, line, column);
 
@@ -328,6 +330,27 @@ pub const Lexer = struct {
         if (self.index >= self.source.len) return self.make(.invalid, start, line, column);
         self.advance(); // closing "
         return self.make(.string, start, line, column);
+    }
+
+    /// Tokenize one line of a Zig-style multiline string literal. The line
+    /// starts with `\\`, has no escapes, and runs to (but excludes) the line
+    /// terminator; the parser joins consecutive lines and inserts `\n` between
+    /// them (SPEC 2.8). A lone CR or a control byte other than newline makes
+    /// the line invalid; CRLF and EOF line endings are accepted.
+    fn lexMultilineString(self: *Lexer, start: usize, line: u32, column: u32) Token {
+        self.advance(); // first backslash
+        self.advance(); // second backslash
+        while (self.index < self.source.len) {
+            const ch = self.source[self.index];
+            if (ch == '\n') break;
+            if (ch == '\r') {
+                if (self.peek(1) == '\n') break;
+                return self.make(.invalid, start, line, column);
+            }
+            if (ch < 0x20 or ch == 0x7f) return self.make(.invalid, start, line, column);
+            self.advance();
+        }
+        return self.make(.multiline_string, start, line, column);
     }
 
     /// Tokenize an integer or float. Hex (`0x1F`), binary (`0b1010`), octal
@@ -647,6 +670,23 @@ test "compound assignment operators lex as one token" {
         try std.testing.expectEqual(case.kind, toks.items[0].kind);
         try std.testing.expectEqualStrings(case.src, toks.items[0].lexeme);
     }
+}
+
+test "multiline string lines tokenize as separate no-escape tokens" {
+    const src = "\\\\alpha\n    \\\\beta\n    \\\\\n";
+    var lex = Lexer.init(src, "t.cell");
+    var toks = try lex.tokenizeAll(std.testing.allocator);
+    defer toks.deinit(std.testing.allocator);
+    try std.testing.expectEqual(TokenKind.multiline_string, toks.items[0].kind);
+    try std.testing.expectEqualStrings("\\\\alpha", toks.items[0].lexeme);
+    try std.testing.expectEqual(TokenKind.multiline_string, toks.items[1].kind);
+    try std.testing.expectEqualStrings("\\\\beta", toks.items[1].lexeme);
+    try std.testing.expectEqual(TokenKind.multiline_string, toks.items[2].kind);
+    try std.testing.expectEqualStrings("\\\\", toks.items[2].lexeme);
+
+    // A lone CR or a control byte is not part of a valid multiline line.
+    try std.testing.expectEqual(TokenKind.invalid, firstToken("\\\\a\rb").kind);
+    try std.testing.expectEqual(TokenKind.invalid, firstToken("\\\\a\x01b").kind);
 }
 
 test "lex hello" {

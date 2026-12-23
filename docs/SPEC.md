@@ -624,11 +624,12 @@ Float literals are parsed into `f64`.
 ### 2.8 String literals
 
 **Status: implemented (lexing, simple escapes, byte and Unicode scalar
-escapes, and the unterminated diagnostic).** Multi-line, raw, and interpolated
-strings are **designed, not implemented**.
+escapes, unterminated diagnostic, and Zig-style multiline literals).** Raw and
+interpolated strings are **designed, not implemented**.
 
 ```
 string_literal = '"' character* '"'
+multiline_line = "\\" character* end_of_line
 ```
 
 The lexer skips the character after a backslash so that `\"` does not terminate
@@ -654,8 +655,18 @@ quote:
 
 > `error: unterminated string literal`
 
-Multi-line strings, raw strings, and interpolation are **designed, not
-implemented**.
+A multiline string literal starts a line token with `\\` after optional
+indentation and runs to the end of that line; the line terminator is not
+content. Whitespace before `\\` is indentation, and the line has no escapes:
+backslashes, quotes and spaces after `\\` are literal bytes. Consecutive lines
+are joined with one `\n` between adjacent lines and none after the last, so an
+empty `\\` line contributes an empty line and a two-line literal `\\a` /
+`\\b` is `"a\nb"`. CRLF line endings are accepted; a lone CR or a control byte
+other than newline makes the line invalid. Adjacent lines in expression or
+pattern position form one string value. `examples/multiline_strings.cell`
+checks the joined bytes on all three backends.
+
+Raw strings and interpolation are **designed, not implemented**.
 
 ### 2.9 Boolean literals
 

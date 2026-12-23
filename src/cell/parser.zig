@@ -459,6 +459,9 @@ pub const Parser = struct {
         if (self.match(.string)) {
             return self.expr(.{ .string = try self.stringValue(self.prev().lexeme) }, start);
         }
+        if (self.check(.multiline_string)) {
+            return self.expr(.{ .string = try self.multilineStringValue() }, start);
+        }
         if (self.match(.kw_true)) return self.expr(.{ .bool = true }, start);
         if (self.match(.kw_false)) return self.expr(.{ .bool = false }, start);
         if (self.match(.kw_none)) {
@@ -660,6 +663,9 @@ pub const Parser = struct {
         }
         if (self.match(.string)) {
             return self.patternNode(.{ .string = try self.stringValue(self.prev().lexeme) }, start);
+        }
+        if (self.check(.multiline_string)) {
+            return self.patternNode(.{ .string = try self.multilineStringValue() }, start);
         }
         if (self.match(.kw_true)) return self.patternNode(.{ .bool = true }, start);
         if (self.match(.kw_false)) return self.patternNode(.{ .bool = false }, start);
@@ -1031,6 +1037,23 @@ pub const Parser = struct {
         return try buf.toOwnedSlice(self.allocator);
     }
 
+    /// Join consecutive `\\...` multiline string lines into one byte string.
+    /// Each line's two leading backslashes are stripped; adjacent lines get a
+    /// single newline between them, with none after the last. Lines contain
+    /// no escapes (SPEC 2.8).
+    fn multilineStringValue(self: *Parser) ParseError![]const u8 {
+        var buf: std.ArrayList(u8) = .empty;
+        errdefer buf.deinit(self.allocator);
+        var first = true;
+        while (self.match(.multiline_string)) {
+            const raw = self.prev().lexeme;
+            if (!first) try buf.append(self.allocator, '\n');
+            first = false;
+            try buf.appendSlice(self.allocator, raw[2..]);
+        }
+        return try buf.toOwnedSlice(self.allocator);
+    }
+
     /// Record where and why the parse failed, then return the error. Only the
     /// first failure is kept: later ones are consequences of it.
     fn failSpan(self: *Parser, span: Span, msg: []const u8) ParseError {
@@ -1189,6 +1212,14 @@ test "compound assignment desugars to the binary operation over the same target"
         try std.testing.expectEqualStrings("x", binary.left.kind.ident);
         try std.testing.expectEqual(@as(i64, @intCast(i + 2)), binary.right.kind.int);
     }
+}
+
+test "multiline string lines join with newlines between them and no escapes" {
+    var parsed = try parseForTest("pub fn main() {\n    take(\n        \\\\alpha\n        \\\\beta\n        \\\\\n        \\\\gamma\n    )\n}");
+    defer parsed.deinit();
+    const body = parsed.module.items[0].kind.fn_def.body.?;
+    const value = body[0].kind.expr.kind.call.args[0];
+    try std.testing.expectEqualStrings("alpha\nbeta\n\ngamma", value.kind.string);
 }
 
 test "parse fn" {
