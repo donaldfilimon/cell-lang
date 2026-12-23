@@ -1899,32 +1899,29 @@ no visibility on individual fields.
 
 ### 8.3 Enums
 
-**Status: implemented (C enum emission). Payloads: designed, not implemented.**
+**Status: implemented (int32 typedef plus explicit constants; explicit
+discriminants since 2026-12-22). Payloads: designed, not implemented.**
 
 ```
-enum_item = ["pub"] "enum" ident "{" ident ("," ident)* [","] "}"
+enum_item = ["pub"] "enum" ident "{" variant* "}"
+variant   = ident ["=" ["-"] int]
 ```
 
 ```cell
 pub enum Color { Red, Green, Blue }
+pub enum Code { Zero = 0, Ten = 10, Eleven, Neg = -2, Next }
 ```
 
-Emits `typedef enum cell_Color { cell_Color_Red, ... } cell_Color;`.
-
-Two gaps:
-
-- **Variants cannot carry data.** Measured: `enum Opt { None, Some(Int) }` is a
-  parse error at `(`. `EnumDef.variants` is `[][]const u8`, a list of bare
-  names, so the AST cannot represent a payload at all. Since algebraic data
-  types are one of the three things Cell claims to take from Rust, this is the
-  second largest gap after iteration, and it is the reason match patterns have
-  no subpatterns (section 9).
-- **The emitted width is wrong.** `runtime/cell_rt.h` requires a payload-free
-  enum to lower to a distinct integer type of width `int32_t`; a bare
-  `typedef enum` has implementation-defined width. An explicit integer typedef
-  plus constants is **designed, not implemented**.
-
-Explicit discriminant values are also **designed, not implemented**.
+Each enum emits an explicit `typedef int32_t cell_Color;` and constants
+`cell_Color_Red` etc. Implicit values start at 0 and increment by one; an
+explicit integer discriminant sets that variant's value and the next implicit
+value continues from it. Explicit values must be integer literals in Int32
+range; any other expression is a parse error. The checker also refuses an
+implicit value past the Int32 range (`A = 2147483647, B`) and two variants
+with the same value (`A = 1, B = 1`, or `A = 1, B = 0, C`). Variants still
+cannot carry data; `EnumDef.variants` is a list of bare names plus an optional parallel
+`explicit_values` slice, and match patterns still have no payload subpatterns
+(section 9).
 
 ### 8.4 `use` declarations
 

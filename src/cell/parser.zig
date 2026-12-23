@@ -166,15 +166,35 @@ pub const Parser = struct {
         try self.expect(.l_brace);
         var variants: std.ArrayList([]const u8) = .empty;
         errdefer variants.deinit(self.allocator);
+        var explicit_values: std.ArrayList(?i64) = .empty;
+        defer explicit_values.deinit(self.allocator);
+        var has_explicit = false;
         while (!self.check(.r_brace) and !self.check(.eof)) {
             const v = try self.expectIdent();
             try variants.append(self.allocator, v);
+            var explicit: ?i64 = null;
+            if (self.match(.eq)) {
+                has_explicit = true;
+                const neg = self.match(.minus);
+                if (!self.match(.int)) return self.fail("expected integer enum discriminant");
+                const magnitude = try self.intFromPrev();
+                const signed: ast.IntegerLiteral = if (neg) -magnitude else magnitude;
+                if (signed < std.math.minInt(i32) or signed > std.math.maxInt(i32)) {
+                    return self.failSpan(tokenSpan(self.prev()), "enum value out of range");
+                }
+                explicit = @intCast(signed);
+            }
+            try explicit_values.append(self.allocator, explicit);
             _ = self.match(.comma);
         }
         try self.expect(.r_brace);
+        const names = try variants.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(names);
+        const values: []const ?i64 = if (has_explicit) try explicit_values.toOwnedSlice(self.allocator) else &.{};
         return .{
             .name = name,
-            .variants = try variants.toOwnedSlice(self.allocator),
+            .variants = names,
+            .explicit_values = values,
             .is_public = is_public,
         };
     }
@@ -1372,6 +1392,50 @@ test "for range desugars to a scoped while with immutable loop binding" {
     try std.testing.expectEqual(@as(i64, 0), block[0].kind.let.value.?.kind.int);
     try std.testing.expectEqual(ast.BinaryOp.add, loop_stmt.body[1].kind.assign.value.kind.binary.op);
     try std.testing.expectEqualStrings("take", loop_stmt.body[2].kind.expr.kind.call.callee.kind.ident);
+}
+
+test "enum explicit discriminants parse and compute following implicit values" {
+    var tp = try parseForTest(
+        \\pub enum Code { Zero = 0, Ten = 10, Eleven, Neg = -2, Next }
+    );
+    defer tp.deinit();
+    const e = tp.module.items[0].kind.enum_def;
+    try std.testing.expectEqual(@as(usize, 5), e.variants.len);
+    try std.testing.expectEqual(@as(usize, 5), e.explicit_values.len);
+    try std.testing.expectEqual(@as(?i64, 0), e.explicit_values[0]);
+    try std.testing.expectEqual(@as(?i64, 10), e.explicit_values[1]);
+    try std.testing.expectEqual(@as(?i64, null), e.explicit_values[2]);
+    try std.testing.expectEqual(@as(?i64, -2), e.explicit_values[3]);
+    try std.testing.expectEqual(@as(?i64, null), e.explicit_values[4]);
+    try std.testing.expectEqual(@as(i64, 11), e.variantValue(2));
+    try std.testing.expectEqual(@as(i64, -1), e.variantValue(4));
+
+    try std.testing.expectEqualStrings(
+        "expected integer enum discriminant",
+        try parseErrorFor("pub enum Bad { A = x }"),
+    );
+    try std.testing.expectEqualStrings(
+        "enum value out of range",
+        try parseErrorFor("pub enum Bad { A = 3000000000 }"),
+    );
+}
+
+fn parseEnumAndFree(allocator: std.mem.Allocator, tokens: []const lexer.Token) !void {
+    var p = Parser.init(allocator, tokens, "t.cell");
+    try p.expect(.kw_enum);
+    const e = try p.parseEnum(false);
+    allocator.free(e.variants);
+    allocator.free(e.explicit_values);
+}
+
+test "enum parsing survives every allocation failure" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "enum E { A, B, C }", "enum E { A = 1, B, C }" }) |src| {
+        var lex = lexer.Lexer.init(src, "t.cell");
+        const toks = try lex.tokenizeAll(arena.allocator());
+        try std.testing.checkAllAllocationFailures(std.testing.allocator, parseEnumAndFree, .{toks.items});
+    }
 }
 
 test "parse fn" {

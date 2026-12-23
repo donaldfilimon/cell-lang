@@ -112,10 +112,12 @@ pub const Struct = struct {
 pub const Enum = struct {
     name: []const u8,
     symbol: ?[]const u8 = null,
-    /// Variant i has the value i. `codegen.zig` emits an `int32_t` typedef
-    /// plus constants rather than a C `enum`, so the values are fixed by
-    /// declaration order and this IR records that rather than re-deriving it.
+    /// Variant names in declaration order. Each value comes from an explicit
+    /// discriminant where one was written, otherwise previous + 1 from 0;
+    /// `codegen.zig` emits an `int32_t` typedef plus constants so the values
+    /// stay fixed regardless of C enum defaults.
     variants: [][]const u8,
+    explicit_values: []const ?i64 = &.{},
     is_public: bool,
 };
 
@@ -829,6 +831,7 @@ const Lowerer = struct {
                     .name = e.name,
                     .symbol = e.symbol,
                     .variants = e.variants,
+                    .explicit_values = e.explicit_values,
                     .is_public = e.is_public,
                 }),
                 .fn_def => |f| try self.sigs.append(self.arena, .{
@@ -2959,7 +2962,7 @@ const Lowerer = struct {
             }
             for (e.variants, 0..) |v, i| {
                 if (std.mem.eql(u8, v, variant)) {
-                    return .{ .enum_name = e.name, .value = @intCast(i) };
+                    return .{ .enum_name = e.name, .value = ast.enumVariantValue(e.explicit_values, i) };
                 }
             }
         }

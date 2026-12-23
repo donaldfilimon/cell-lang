@@ -53,6 +53,7 @@ pub fn compose(allocator: std.mem.Allocator, graph: *const load.Graph, table: *c
                     def.name = entry.canonical_name;
                     def.symbol = entry.symbol;
                     def.variants = try allocator.dupe([]const u8, e.variants);
+                    def.explicit_values = try allocator.dupe(?i64, e.explicit_values);
                     break :blk .{ .enum_def = def };
                 },
                 .use_decl => unreachable,

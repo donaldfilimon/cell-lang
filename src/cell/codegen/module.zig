@@ -280,7 +280,7 @@ pub fn emitEnum(self: *Generator, e: ast.EnumDef) EmitError!void {
     }
     try out.writeAll("enum {\n");
     for (e.variants, 0..) |v, i| {
-        try out.print("  {s}_{s} = {d},\n", .{ symbol, v, i });
+        try out.print("  {s}_{s} = {d},\n", .{ symbol, v, e.variantValue(i) });
     }
     try out.writeAll("};\n\n");
 }

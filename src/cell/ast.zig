@@ -267,8 +267,30 @@ pub const EnumDef = struct {
     name: []const u8,
     symbol: ?[]const u8 = null,
     variants: [][]const u8,
+    /// Explicit discriminants parallel to `variants`; null means previous + 1,
+    /// starting from 0. Empty means every variant is implicit.
+    explicit_values: []const ?i64 = &.{},
     is_public: bool,
+
+    pub fn variantValue(self: *const EnumDef, index: usize) i64 {
+        return enumVariantValue(self.explicit_values, index);
+    }
 };
+
+/// Effective integer value of the enum variant at `index`: apply explicit
+/// values in order and advance by one for each implicit variant. The result
+/// may exceed Int32; `typecheck.zig` refuses such an enum.
+pub fn enumVariantValue(explicit_values: []const ?i64, index: usize) i64 {
+    var value: i64 = 0;
+    for (0..index + 1) |i| {
+        if (i < explicit_values.len) {
+            if (explicit_values[i]) |explicit| value = explicit;
+        }
+        if (i == index) return value;
+        value += 1;
+    }
+    unreachable;
+}
 
 pub const Module = struct {
     path: []const u8,

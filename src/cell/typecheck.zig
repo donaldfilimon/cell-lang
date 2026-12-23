@@ -327,6 +327,7 @@ pub const Checker = struct {
                     }
                     try self.enums.put(self.allocator, e.name, e);
                     try self.enums.put(self.allocator, try self.nominalName(e.name), e);
+                    try self.checkEnumValues(item.span, &e);
                 },
                 .fn_def, .use_decl => {},
             }
@@ -363,6 +364,24 @@ pub const Checker = struct {
                     }
                 },
                 else => {},
+            }
+        }
+    }
+
+    /// Every variant needs its own Int32 value, or `match` cannot tell two of
+    /// them apart. Implicit values are checked too, not only written ones.
+    fn checkEnumValues(self: *Checker, span: ast.Span, e: *const ast.EnumDef) CheckError!void {
+        for (e.variants, 0..) |name, i| {
+            const value = e.variantValue(i);
+            if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) {
+                try self.errf(span, "enum '{s}' variant '{s}' has value {d}, outside Int32", .{ e.name, name, value });
+                return;
+            }
+            for (e.variants[0..i], 0..) |previous, j| {
+                if (e.variantValue(j) == value) {
+                    try self.errf(span, "enum '{s}' variants '{s}' and '{s}' have the same value {d}", .{ e.name, previous, name, value });
+                    break;
+                }
             }
         }
     }
@@ -2163,6 +2182,28 @@ test "two items with the same name are a duplicate declaration" {
     );
     try t.expectCount(1);
     try t.expectDiag(0, .err, 3, 1, "duplicate declaration of 'f'");
+}
+
+test "an implicit enum value past Int32 is refused" {
+    var t: TestModule = .init();
+    defer t.deinit();
+    try t.check(
+        \\pub enum E { A = 2147483647, B }
+    );
+    try t.expectCount(1);
+    try t.expectDiag(0, .err, 1, 1, "enum 'E' variant 'B' has value 2147483648, outside Int32");
+}
+
+test "two enum variants with one value are refused" {
+    var t: TestModule = .init();
+    defer t.deinit();
+    try t.check(
+        \\pub enum E { A = 1, B = 1 }
+        \\pub enum F { A = 1, B = 0, C }
+    );
+    try t.expectCount(2);
+    try t.expectDiag(0, .err, 1, 1, "enum 'E' variants 'A' and 'B' have the same value 1");
+    try t.expectDiag(1, .err, 2, 1, "enum 'F' variants 'A' and 'C' have the same value 1");
 }
 
 test "a binding that shadows an outer one warns rather than failing" {
