@@ -31,6 +31,9 @@ pub const Parser = struct {
     /// here so a caller can render it; `root.zig` still returns only the bare
     /// error, so nothing surfaces this to the CLI yet.
     last_error: ?Failure = null,
+    /// Monotonic counter for parser-synthesized names (`for` desugaring), so
+    /// nested expansions never collide with each other or with source tokens.
+    synthetic_name_counter: usize = 0,
 
     pub const Failure = struct {
         span: Span,
@@ -227,6 +230,121 @@ pub const Parser = struct {
         return self.stmt(.{ .while_stmt = .{ .cond = cond, .body = body, .label = label } }, start);
     }
 
+    /// Build a fresh synthetic identifier that does not collide with any
+    /// source token lexeme. Used by `for` range desugaring so hidden counter
+    /// and end bindings cannot shadow user names.
+    fn freshForName(self: *Parser, prefix: []const u8) ParseError![]const u8 {
+        while (true) {
+            const n = self.synthetic_name_counter;
+            self.synthetic_name_counter += 1;
+            const candidate = try std.fmt.allocPrint(self.allocator, "{s}_{d}", .{ prefix, n });
+            var clash = false;
+            for (self.tokens) |t| {
+                if (std.mem.eql(u8, t.lexeme, candidate)) {
+                    clash = true;
+                    break;
+                }
+            }
+            if (!clash) return candidate;
+        }
+    }
+
+    /// `for name in start..end { ... }`: Int range iteration, desugared into
+    /// a scoped block with a hidden counter and end value, then an ordinary
+    /// `while counter < end` (SPEC 7.6). The hidden counter is advanced after
+    /// the loop variable copy and before the body, so `continue` reaches the
+    /// condition with the next index already staged and `break`/labels reuse
+    /// the existing loop lowering unchanged.
+    fn parseForRange(self: *Parser, start: Token, label: ?[]const u8) ParseError!ast.Stmt {
+        const name = try self.expectIdent();
+        if (std.mem.eql(u8, name, "_")) return self.fail("expected a loop binding name, not '_'");
+        if (!self.match(.kw_in)) return self.fail("expected 'in' after for binding");
+        const start_expr = try self.parseExpr();
+        try self.expect(.dot_dot);
+        const end_expr = try self.parseNoStructLitExpr();
+        try self.expect(.l_brace);
+        const body = try self.parseBlockBody();
+
+        const header_span = Span.merge(start_expr.span, end_expr.span);
+        const idx_name = try self.freshForName("__cell_for_idx");
+        const end_name = try self.freshForName("__cell_for_end");
+
+        const idx_ident_for_init = ast.Expr{ .kind = .{ .ident = idx_name }, .span = header_span };
+        const idx_let = ast.Stmt{
+            .kind = .{ .let = .{
+                .name = idx_name,
+                .ownership = .owned,
+                .mutable = true,
+                .ty = null,
+                .value = start_expr,
+            } },
+            .span = header_span,
+        };
+        const end_let = ast.Stmt{
+            .kind = .{ .let = .{
+                .name = end_name,
+                .ownership = .copy,
+                .mutable = false,
+                .ty = null,
+                .value = end_expr,
+            } },
+            .span = header_span,
+        };
+
+        const cond_left = try self.allocator.create(ast.Expr);
+        cond_left.* = .{ .kind = .{ .ident = idx_name }, .span = header_span };
+        const cond_right = try self.allocator.create(ast.Expr);
+        cond_right.* = .{ .kind = .{ .ident = end_name }, .span = header_span };
+        const cond = ast.Expr{
+            .kind = .{ .binary = .{ .op = .lt, .left = cond_left, .right = cond_right } },
+            .span = header_span,
+        };
+
+        var loop_body: std.ArrayList(ast.Stmt) = .empty;
+        errdefer loop_body.deinit(self.allocator);
+        try loop_body.append(self.allocator, .{
+            .kind = .{ .let = .{
+                .name = name,
+                .ownership = .copy,
+                .mutable = false,
+                .ty = null,
+                .value = idx_ident_for_init,
+            } },
+            .span = header_span,
+        });
+        {
+            const incr_left = try self.allocator.create(ast.Expr);
+            incr_left.* = .{ .kind = .{ .ident = idx_name }, .span = header_span };
+            const incr_right = try self.allocator.create(ast.Expr);
+            incr_right.* = .{ .kind = .{ .int = 1 }, .span = header_span };
+            const incr_value = ast.Expr{
+                .kind = .{ .binary = .{ .op = .add, .left = incr_left, .right = incr_right } },
+                .span = header_span,
+            };
+            try loop_body.append(self.allocator, .{
+                .kind = .{ .assign = .{
+                    .target = .{ .kind = .{ .ident = idx_name }, .span = header_span },
+                    .value = incr_value,
+                } },
+                .span = header_span,
+            });
+        }
+        try loop_body.appendSlice(self.allocator, body);
+
+        const while_stmt = ast.Stmt{
+            .kind = .{ .while_stmt = .{ .cond = cond, .body = try loop_body.toOwnedSlice(self.allocator), .label = label } },
+            .span = header_span,
+        };
+        var block_stmts: std.ArrayList(ast.Stmt) = .empty;
+        errdefer block_stmts.deinit(self.allocator);
+        try block_stmts.appendSlice(self.allocator, &.{ idx_let, end_let, while_stmt });
+        const block_expr = ast.Expr{
+            .kind = .{ .block = try block_stmts.toOwnedSlice(self.allocator) },
+            .span = self.spanFrom(start),
+        };
+        return self.stmt(.{ .expr = block_expr }, start);
+    }
+
     /// The optional `:name` after `break` or `continue` (SPEC 7.7).
     fn parseJumpLabel(self: *Parser) ParseError!?[]const u8 {
         if (!self.match(.colon)) return null;
@@ -265,17 +383,19 @@ pub const Parser = struct {
         }
         if (self.match(.kw_while)) return self.parseWhile(start, null);
         if (self.match(.kw_loop)) return self.parseLoop(start, null);
-        // `name: while ...` and `name: loop ...` (SPEC 7.7). Two tokens decide
-        // it, an identifier and then `:`, and no other statement can begin
-        // that way: an expression never starts `ident :` (a struct literal's
-        // `name: value` sits inside its braces), so this takes nothing from
-        // the expression fallthrough below.
+        if (self.match(.kw_for)) return self.parseForRange(start, null);
+        // `name: while ...`, `name: loop ...` and `name: for ...` (SPEC 7.7).
+        // Two tokens decide it, an identifier and then `:`, and no other
+        // statement can begin that way: an expression never starts `ident :`
+        // (a struct literal's `name: value` sits inside its braces), so this
+        // takes nothing from the expression fallthrough below.
         if (self.check(.ident) and self.peekIs(1, .colon)) {
             const label = self.advance().lexeme;
             _ = self.advance(); // the `:`
             if (self.match(.kw_while)) return self.parseWhile(start, label);
             if (self.match(.kw_loop)) return self.parseLoop(start, label);
-            return self.fail("a label must be followed by 'while' or 'loop'");
+            if (self.match(.kw_for)) return self.parseForRange(start, label);
+            return self.fail("a label must be followed by 'while', 'loop' or 'for'");
         }
         if (self.match(.kw_break)) {
             const label = try self.parseJumpLabel();
@@ -1224,6 +1344,36 @@ test "multiline string lines join with newlines between them and no escapes" {
     try std.testing.expectEqualStrings("alpha\nbeta\n\ngamma", value.kind.string);
 }
 
+test "for range desugars to a scoped while with immutable loop binding" {
+    var parsed = try parseForTest(
+        \\pub fn f() {
+        \\  outer: for i in 0..4 {
+        \\    take(i)
+        \\  }
+        \\}
+    );
+    defer parsed.deinit();
+    const body = parsed.module.items[0].kind.fn_def.body.?;
+    const block = body[0].kind.expr.kind.block;
+    try std.testing.expectEqual(@as(usize, 3), block.len);
+    const idx_let = block[0].kind.let;
+    try std.testing.expect(idx_let.mutable);
+    try std.testing.expect(std.mem.startsWith(u8, idx_let.name, "__cell_for_idx_"));
+    const end_let = block[1].kind.let;
+    try std.testing.expect(!end_let.mutable);
+    try std.testing.expect(std.mem.startsWith(u8, end_let.name, "__cell_for_end_"));
+    const loop_stmt = block[2].kind.while_stmt;
+    try std.testing.expectEqualStrings("outer", loop_stmt.label.?);
+    try std.testing.expectEqual(ast.BinaryOp.lt, loop_stmt.cond.kind.binary.op);
+    try std.testing.expectEqual(@as(usize, 3), loop_stmt.body.len);
+    const user_binding = loop_stmt.body[0].kind.let;
+    try std.testing.expectEqualStrings("i", user_binding.name);
+    try std.testing.expectEqual(ast.Ownership.copy, user_binding.ownership);
+    try std.testing.expectEqual(@as(i64, 0), block[0].kind.let.value.?.kind.int);
+    try std.testing.expectEqual(ast.BinaryOp.add, loop_stmt.body[1].kind.assign.value.kind.binary.op);
+    try std.testing.expectEqualStrings("take", loop_stmt.body[2].kind.expr.kind.call.callee.kind.ident);
+}
+
 test "parse fn" {
     var tp = try parseForTest(
         \\pub fn add(shared a: Int, shared b: Int) -> Int {
@@ -1906,9 +2056,9 @@ test "a label before while or loop is carried, and jumps carry the label they na
     try std.testing.expect(inner.body[2].kind.break_stmt.label == null);
 }
 
-test "a label must be followed by while or loop, and a jump label must be a name" {
+test "a label must be followed by while, loop or for, and a jump label must be a name" {
     try std.testing.expectEqualStrings(
-        "a label must be followed by 'while' or 'loop'",
+        "a label must be followed by 'while', 'loop' or 'for'",
         try parseErrorFor("pub fn f() {\n  outer: let x = 1\n}"),
     );
     try std.testing.expectEqualStrings(

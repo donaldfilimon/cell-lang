@@ -1,0 +1,31 @@
+// `for name in start..end { ... }` over Int ranges (SPEC 7.6).
+// Range endpoints evaluate once; the loop binding is an immutable copy of the
+// current index; empty ranges do not run; plain continue advances the next
+// iteration; labelled break/continue reach the enclosing loop.
+// sum = 1+2+3+4+5 = 15, acc = 3 iterations x 3 surviving j values = 9, total 24.
+// EXPECT-OUTPUT: 24
+
+pub fn print_int(copy value: Int);
+
+pub fn main() {
+    var sum = 0
+    for i in 1..6 {
+        sum += i
+    }
+    for i in 5..5 {
+        sum += 100
+    }
+    var acc = 0
+    outer: for i in 0..4 {
+        for j in 0..4 {
+            if j == 2 {
+                continue
+            }
+            if i == 3 {
+                break :outer
+            }
+            acc += 1
+        }
+    }
+    print_int(sum + acc)
+}

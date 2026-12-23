@@ -686,7 +686,7 @@ Raw strings and interpolation are **designed, not implemented**.
 
 ```
 ( ) { } [ ]   , : ; .
-->  =>  ?
+->  =>  ?  ..
 +  -  *  /  %
 =  ==  !=  <  <=  >  >=
 &  |  ^  ~  <<  >>  &&  ||  !
@@ -694,7 +694,8 @@ Raw strings and interpolation are **designed, not implemented**.
 ```
 
 That is the complete lexical operator set. There is no `**`, no `++`, no
-`::`, no `..`, and no `|` as a pattern alternative. A bare `|` is a bitwise
+`::`, and no `|` as a pattern alternative. `..` is a range separator in the
+`for` header only, not a general binary operator. A bare `|` is a bitwise
 expression operator; or-pattern grammar remains **designed, not implemented**.
 Compound assignment tokens parse as `target op= value`, desugared to
 `target = target op value` over the same binary operators.
@@ -1349,8 +1350,10 @@ instruction; every other divisor goes through `cell_int_div` or
 ### 5.2 Not in the grammar
 
 **Status: designed, not implemented.** Assignment is a statement, not an
-expression, so there is no assignment operator level. There is no ternary, no
-range, no `as` cast, no null-coalescing, and no pipeline operator.
+expression, so there is no assignment operator level. There is no ternary,
+no general range expression, no `as` cast, no null-coalescing, and no
+pipeline operator. `..` is accepted only between the two endpoints of a
+`for` header.
 
 ---
 
@@ -1709,13 +1712,14 @@ unused-result diagnostic, which is half of the `while` trap in section 2.5.
 
 ### 7.6 Loops
 
-**Status: implemented (`while`, and `loop` since 2026-09-22). `for` is
-designed, not implemented, and deferred by ruling (D-F4).**
+**Status: implemented (`while`, `loop` since 2026-09-22, and Int range `for`
+since 2026-12-22). `defer` is designed and deferred by ruling (D-F4).**
 
 ```
-loop_stmt  = [ label ":" ] ( while_stmt | loop )
+loop_stmt  = [ label ":" ] ( while_stmt | loop | for_stmt )
 while_stmt = "while" expr_no_struct_lit block
 loop       = "loop" block
+for_stmt   = "for" ident "in" expr ".." expr_no_struct_lit block
 ```
 
 `loop { B }` means exactly `while true { B }` (ruled 2026-09-21, D-F1). It is
@@ -1746,11 +1750,19 @@ a value from its branches; a loop produces nothing, and modelling it as an
 expression would force a unit value. `()` is a return type only (section 3.5);
 unit values are not first-class.
 
-`for` and iteration over a collection remain designed. There is no
-iteration protocol and no range value, so `for` needs both before it needs
-syntax. (Postfix indexing `a[i]` exists since 2026-09-17, section 6.11, on
-all three backends since 2026-09-22; this sentence used to say there was no
-indexing operator.)
+`for name in start..end { B }` is a statement over `Int` range endpoints. It
+parses as a scoped block expression that evaluates `start` once into a hidden
+mutable counter and `end` once into a hidden immutable end value, then runs
+an ordinary `while counter < end` whose body starts with an immutable `copy`
+binding of the user's name and advances the hidden counter once before the
+user body. Consequently the loop variable is immutable, an empty or descending
+range runs zero times, `continue` reaches the next iteration with the counter
+already advanced, and `break`/labels reuse the existing loop lowering on all
+three backends. Hidden names are synthetic and collision-free per parse. The
+range endpoints must be comparable `Int`-like values; other types fail the
+ordinary `<` type rule. There is no collection iteration protocol, no `for`
+capture syntax, and no `for...else` yet; `defer` remains reserved.
+`examples/for_range.cell` prints 24 on C, LLVM and MLIR.
 
 **Loops interact with ownership, and that interaction is a rule, not a
 detail.** See `docs/OWNERSHIP.md` R2.a: a place declared outside a loop and
@@ -1772,8 +1784,9 @@ label         = ident
 ```
 
 A plain `break` or `continue` applies to the innermost enclosing loop. A loop
-may carry a label, written Zig's way before `while` or `loop`
-(`outer: while c { }`, `outer: loop { }`), and `break :outer` /
+may carry a label, written Zig's way before `while`, `loop` or `for`
+(`outer: while c { }`, `outer: loop { }`, `outer: for i in a..b { }`), and
+`break :outer` /
 `continue :outer` then apply to the innermost enclosing loop with that label,
 from any depth inside it. `examples/labels.cell` prints 227 through all three
 backends. Using either jump outside a loop, naming a label no enclosing loop

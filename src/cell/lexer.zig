@@ -12,6 +12,7 @@ pub const TokenKind = enum {
     colon,
     semicolon,
     dot,
+    dot_dot, // ..
     arrow, // ->
     fat_arrow, // =>
     question, // ?
@@ -266,6 +267,11 @@ pub const Lexer = struct {
             self.advance();
             self.advance();
             return self.make(if (c == '<') .shl else .shr, start, line, column);
+        }
+        if (c == '.' and self.peek(1) == '.') {
+            self.advance();
+            self.advance();
+            return self.make(.dot_dot, start, line, column);
         }
 
         // single-char
@@ -880,6 +886,18 @@ test "unterminated string is an invalid token" {
     try std.testing.expectEqual(TokenKind.invalid, t.kind);
     try std.testing.expectEqual(@as(u32, 1), t.column);
     try std.testing.expectEqualStrings("\"hello", t.lexeme);
+}
+
+test "range token is two dots and not a field" {
+    const t = firstToken("..");
+    try std.testing.expectEqual(TokenKind.dot_dot, t.kind);
+    try std.testing.expectEqualStrings("..", t.lexeme);
+    var lex = Lexer.init("a..b", "t.cell");
+    var toks = try lex.tokenizeAll(std.testing.allocator);
+    defer toks.deinit(std.testing.allocator);
+    try std.testing.expectEqual(TokenKind.ident, toks.items[0].kind);
+    try std.testing.expectEqual(TokenKind.dot_dot, toks.items[1].kind);
+    try std.testing.expectEqual(TokenKind.ident, toks.items[2].kind);
 }
 
 test "bitwise tokens preserve logical operators borrow and comparison boundaries" {
