@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: values of type Point cannot be compared at compile time
+struct Point { x: Int }
+const ONE = Point { x: 1 }
+pub fn main() { let copy same = comptime ONE == ONE }

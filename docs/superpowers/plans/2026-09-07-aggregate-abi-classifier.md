@@ -1,5 +1,7 @@
 # Aggregate ABI Classifier Implementation Plan
 
+**Status (2026-12-23):** Landed 2026-09-07 (`d54c68b` to `7275d2d`). Its checkboxes were never ticked; [FEATURES](../../FEATURES.md) has the current state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build `src/cell/abi.zig`, a leaf module that classifies how a Cell type is passed and returned under AAPCS64, prove it against clang, and make the LLVM backend use it — which fixes a real bug where BORROWED structs are passed by value while the C backend declares them as pointers.

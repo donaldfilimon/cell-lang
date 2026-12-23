@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: 'meta.instantiate' makes a run-time value from it
+struct Tag { owned name: String }
+const NAME = "cell"
+pub fn main() { let owned t = Tag { name: NAME } }

@@ -1,0 +1,19 @@
+// EXPECT-OUTPUT-ESCAPED: 13\n7\n20\n4\n6
+// Constants with structure, used by a module that did not declare them.
+use frozen
+use std.meta
+pub fn print_int(copy value: Int);
+pub fn str_len(shared s: String) -> Int;
+
+struct Box { inner: frozen.Point }
+const BOX = Box { inner: frozen.mirror(frozen.CORNER) }
+
+fn main() {
+    let p = frozen.CORNER
+    print_int(p.x + p.y)
+    print_int(BOX.inner.x)
+    print_int(match frozen.STEPS[1] { Some(n) => n, None => 0 })
+    let owned name = meta.instantiate(frozen.TABLE.name)
+    print_int(str_len(shared name))
+    print_int(frozen.TABLE.corner.x)
+}

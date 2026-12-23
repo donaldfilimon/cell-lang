@@ -1,5 +1,7 @@
 # Remaining milestone 1 acceptance contracts
 
+**Status (2026-12-23):** Open. A list of acceptance obligations, continued by the [active plan](2026-10-08-zig-parity-selfhost.md); constants and compile-time evaluation landed 2026-12-23.
+
 Independent contract audit after the initial capability matrix. The matrix is
 an accurate static status entry point for its reviewed rows, but is not yet a
 complete set of independently executable acceptance contracts. Milestone 1

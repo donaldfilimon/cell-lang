@@ -1,11 +1,13 @@
 # Full Cell compile-time interpreter
 
 Created: 2026-10-08. Revised: 2026-12-23.
-Status: Design approved by Donald on 2026-12-23; implementation Proposed. The
+Status: Design approved by Donald on 2026-12-23; steps 1 to 7 of the active plan
+implemented, the P01-P11 contracts Proposed. [SPEC](../../SPEC.md) 6.12, 6.13
+and 8.6 say what the compiler does today. The
 approval covers the syntax, checked integer overflow at run time, explicit
 `meta.instantiate` for owned results, and the default limits. The ordered steps
-are in the [active plan](../plans/2026-10-08-zig-parity-selfhost.md). This is
-not a claim of current language support.
+are in the [active plan](../plans/2026-10-08-zig-parity-selfhost.md). The rest
+of this document is not a claim of current language support.
 
 ## Intent and acceptance
 

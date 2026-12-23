@@ -1,0 +1,6 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: cannot change compile-time name 'n'
+pub fn main() {
+    comptime let n = 1
+    n = 2
+}

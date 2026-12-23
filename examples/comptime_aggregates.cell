@@ -1,0 +1,63 @@
+// EXPECT-OUTPUT-ESCAPED: 7\n13\n9\n4\n8\n-1\n5\n21\n6\n8\n3\n4\n2\n11\n7
+// Structs and optionals built while compiling. These own no memory, so they
+// are used like any other value.
+pub fn print_int(copy value: Int);
+
+struct Point { x: Int, y: Int }
+struct Line { from: Point, to: Point, width: Int32 }
+
+const ORIGIN = Point { x: 3, y: 4 }
+const EDGE: Line = Line { from: ORIGIN, to: shift(ORIGIN, 10), width: 5 }
+const LIMIT: Int? = Some(9)
+const MOVED = Point { x: ORIGIN.x + 1, y: ORIGIN.y }
+
+fn shift(copy p: Point, copy by: Int) -> Point {
+    var q = Point { x: p.x, y: p.y }
+    q.x = q.x + by
+    return q
+}
+
+fn double(exclusive p: Point) { p.y = p.y * 2 }
+
+fn narrow(copy value: Int32) -> Int { return if value == EDGE.width { 5 } else { 0 } }
+
+fn read(shared p: Point) -> Int { let copy y: Int = p.y return y }
+
+fn main() {
+    let p = ORIGIN
+    print_int(p.x + p.y)
+    print_int(EDGE.to.x)
+    print_int(match LIMIT { Some(v) => v, None => 0 })
+    comptime let side = shift(ORIGIN, 1)
+    print_int(side.x)
+    // Writing through `exclusive` reaches the caller's value.
+    print_int(comptime {
+        var q = Point { x: 0, y: 4 }
+        double(exclusive q)
+        q.y
+    })
+    let copy missing: Int? = comptime None
+    print_int(match missing { Some(v) => v, None => -1 })
+    print_int(narrow(EDGE.width))
+    // A write to a nested field changes that value and no copy of it.
+    print_int(comptime {
+        var line = Line { from: Point { x: 1, y: 1 }, to: Point { x: 2, y: 2 }, width: 1 }
+        let before = line.to.x
+        line.to.x = 19
+        before + line.to.x
+    })
+    let twice = shift(side, 2)
+    print_int(twice.x)
+    print_int(MOVED.x + MOVED.y)
+    // Parentheses end the `comptime` operand.
+    print_int((comptime shift(ORIGIN, 0)).x)
+    // A constant and a struct literal can both be lent.
+    print_int(read(ORIGIN))
+    print_int(read(shared Point { x: 1, y: 2 }))
+    // A name in a compile-time block hides the run-time one.
+    var spot = 3
+    print_int(comptime { var spot = Point { x: 1, y: 0 } spot.x + 10 })
+    // A local may be spelled like a generated function.
+    let frozen__0 = spot
+    print_int(frozen__0 + MOVED.x)
+}

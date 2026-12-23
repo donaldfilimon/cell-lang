@@ -1,5 +1,7 @@
 # Owning `String` in `Err` Implementation Plan (sub-project 3)
 
+**Status (2026-12-23):** Landed 2026-09-17 (`2033eda` to `eca68d6`). Its checkboxes were never ticked; [FEATURES](../../FEATURES.md) has the current state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build, match and release `Result<T, String>` (for every scalar or

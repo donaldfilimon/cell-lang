@@ -1,5 +1,7 @@
 # Optional and Result values Implementation Plan
 
+**Status (2026-12-23):** Landed 2026-09-16 (`d20b836`). Its checkboxes were never ticked; [FEATURES](../../FEATURES.md) has the current state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Cell programs can build `T?` and `Result<T, E>` values with `Some`/`None`/`Ok`/`Err` and inspect them in `match`, for scalar payloads, through the C backend.

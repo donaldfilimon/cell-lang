@@ -392,14 +392,25 @@ pub const Parser = struct {
         self.allow_newline_bit_and = false;
         defer self.allow_newline_bit_and = saved;
         const start = self.current();
+        const is_comptime = self.check(.kw_comptime) and (self.peekIs(1, .kw_let) or self.peekIs(1, .kw_var));
+        if (is_comptime) _ = self.advance();
         if (self.match(.kw_let) or self.match(.kw_var)) {
             const mutable = self.prev().kind == .kw_var or self.match(.kw_mut);
+            if (is_comptime and mutable) return self.fail("a compile-time name cannot change; use a 'comptime { }' block with a 'var' inside");
             const ownership = self.parseOwnership() orelse .owned;
             const name = try self.expectIdent();
             var ty: ?ast.TypeExpr = null;
             if (self.match(.colon)) ty = try self.parseType();
             var value: ?ast.Expr = null;
             if (self.match(.eq)) value = try self.parseExpr();
+            if (is_comptime) {
+                const written = value orelse return self.fail("a 'comptime let' needs a value");
+                if (written.kind != .comptime_expr) {
+                    const inner = try self.allocator.create(ast.Expr);
+                    inner.* = written;
+                    value = .{ .kind = .{ .comptime_expr = .{ .value = inner } }, .span = written.span };
+                }
+            }
             _ = self.match(.semicolon);
             return self.stmt(.{ .let = .{
                 .name = name,
@@ -407,6 +418,7 @@ pub const Parser = struct {
                 .mutable = mutable,
                 .ty = ty,
                 .value = value,
+                .is_comptime = is_comptime,
             } }, start);
         }
         if (self.match(.kw_return)) {
@@ -608,7 +620,7 @@ pub const Parser = struct {
         }
         if (self.match(.kw_comptime)) {
             if (self.check(.kw_let) or self.check(.kw_var)) {
-                return self.fail("'comptime let' is not implemented; use a 'comptime { }' block or a module 'const'");
+                return self.fail("'comptime let' is a statement and cannot be used as a value");
             }
             // `comptime { }` is just the block. Anything else runs to the end
             // of the expression, so `comptime a + b` forces the sum.

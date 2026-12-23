@@ -1,5 +1,7 @@
 # Early `return` ends its path in borrowck: plan
 
+**Status (2026-12-23):** Landed 2026-09-17 (`83ebd9a`, `7dce2c8`).
+
 Date: 2026-09-17. Approved by Donald the same day ("Both, A then B").
 Scope: borrowck `checkIf` only. `match` arms were the follow-up and landed
 the same day as design C (same rule in `checkMatch`, plus a trailing

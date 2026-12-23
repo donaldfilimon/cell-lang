@@ -1,0 +1,11 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: an exclusive borrow of this value can only be a call argument
+struct Point { x: Int }
+pub fn main() {
+    let copy n = comptime {
+        var p = Point { x: 1 }
+        let exclusive e = &mut p
+        e.x = 2
+        p.x
+    }
+}

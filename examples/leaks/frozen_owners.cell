@@ -1,0 +1,27 @@
+// Each `meta.instantiate` makes its own String and list, and each is freed
+// once: two owners per constant, per call, that never share memory.
+use std.meta
+struct Entry { owned name: String, size: Int }
+const NAME = "a name long enough to be allocated"
+const SIZES = [1, 2, 3]
+const ENTRY = Entry { name: "an entry", size: 3 }
+
+fn use_both() -> Int {
+    let owned a = meta.instantiate(NAME)
+    let owned b = meta.instantiate(NAME)
+    let owned xs = meta.instantiate(SIZES)
+    let owned ys = meta.instantiate(SIZES)
+    let owned e = meta.instantiate(ENTRY)
+    let owned part = meta.instantiate(ENTRY.name)
+    let copy first = match xs[0] { Some(n) => n, None => 0 }
+    let copy last = match ys[2] { Some(n) => n, None => 0 }
+    return first + last + e.size
+}
+
+fn main() {
+    var i = 0
+    while i < 100 {
+        let copy total = use_both()
+        i = i + 1
+    }
+}

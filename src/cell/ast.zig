@@ -140,9 +140,9 @@ pub const Expr = struct {
         wrap: struct { ctor: Ctor, operand: ?*Expr },
         /// `comptime e`. `comptime.zig` replaces the node with a `constant`
         /// once the module checks, so no backend may meet one. `slot` is the
-        /// numeric type its destination asked for, recorded by typecheck: a
-        /// literal inside takes its width from there.
-        comptime_expr: struct { value: *Expr, slot: ?[]const u8 = null },
+        /// type its destination asked for, recorded by typecheck: a literal
+        /// inside takes its width from there, and `None` or `[]` its type.
+        comptime_expr: struct { value: *Expr, slot: ?TypeExpr = null },
         /// A finished compile-time value. Never parsed.
         constant: Constant,
         /// A type passed as a compile-time argument. Never parsed; gone once
@@ -214,6 +214,9 @@ pub const Stmt = struct {
             mutable: bool,
             ty: ?TypeExpr,
             value: ?Expr,
+            /// `comptime let`: names a compile-time value. `comptime.zig`
+            /// removes the statement and puts the value where it is used.
+            is_comptime: bool = false,
         },
         expr: Expr,
         return_stmt: ?Expr,
@@ -305,6 +308,9 @@ pub const ConstDef = struct {
     ty: ?TypeExpr,
     value: Expr,
     is_public: bool,
+    /// `value` is finished: a `constant`, or a call of the function that
+    /// builds it. Set by `comptime.zig`.
+    folded: bool = false,
 };
 
 pub const Param = struct {

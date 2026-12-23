@@ -463,6 +463,9 @@ LEAK_VALUE_BLOCK_REVIVAL=0
 # R16 residual 4: a record moved whole then reassigned whole. Measured
 # 1000 before; CLOSED 2026-09-16 by record-revival admission, 1000 -> 0.
 LEAK_REVIVED_RECORD=0
+# examples/leaks/frozen_owners.cell: every meta.instantiate makes one owner,
+# which is released once.
+LEAK_FROZEN_OWNERS=0
 # R16 residual: a var moved inside a `while` it was declared outside of.
 # Measured 1000 before (2026-09-16, ALLOC=2000 FREE=1000 LIVE=1000);
 # CLOSED the same day by after_loop releases, 1000 -> 0.
@@ -1789,6 +1792,7 @@ else
     run_c_leaks owned_string_result "" "$LEAK_OWNED_STRING_RESULT" "owning String Ok, 2026-09-17"
     run_c_leaks owned_string_err "" "$LEAK_OWNED_STRING_ERR" "owning String Err and both sides, 2026-09-17"
     run_c_leaks owned_string_optional "" "$LEAK_OWNED_STRING_OPTIONAL" "owning String?, 2026-09-17"
+    run_c_leaks frozen_owners "" "$LEAK_FROZEN_OWNERS" "owners made from compile-time values, 2026-12-23"
     run_c_leaks discarded_result "" "$LEAK_DISCARDED_RESULT" "discarded owned String results, CLOSED 2026-09-21; 2000 -> 0"
     run_c_leaks field_store_old "" "$LEAK_FIELD_STORE_OLD" "field store releases the old value, CLOSED 2026-09-21"
     run_c_leaks match_string_temp "" "$LEAK_MATCH_STRING_TEMP" "match on an owned String temporary, CLOSED 2026-09-17; 4997 -> 0"

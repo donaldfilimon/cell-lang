@@ -1,5 +1,7 @@
 # Precise drops for R16's residuals Implementation Plan
 
+**Status (2026-12-23):** Landed 2026-09-16 (`1eaed84`, `29e2051`); the gate pins its four leak fixtures at 0. Its checkboxes were never ticked; [FEATURES](../../FEATURES.md) has the current state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Release a value on the path that kept it when a sibling path moved it, at `break`/`continue`, at a value block's end, and for a record revived after a move, so `docs/OWNERSHIP.md` R16's "still leaks, by design" list shrinks to the per-field record case.

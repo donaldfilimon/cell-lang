@@ -465,6 +465,14 @@ and functions of an imported module that way and prints `123`. The
 and call limits. `rejected/pattern_type.cell` pins a literal pattern whose type
 differs from the value it is compared with.
 
+`comptime_aggregates.cell` builds structs and optionals while compiling and
+reads and writes their fields. `comptime_recipes.cell` does so with strings and
+lists, which need `meta.instantiate` to become run-time values.
+`modules/frozen_values.cell` uses such constants from another module. The
+`rejected/frozen_*.cell` files pin each place that would need an owner and the
+nesting limit, `rejected/struct_field_twice.cell` a repeated field, and
+`leaks/frozen_owners.cell` that every owner made is freed.
+
 `comptime_params.cell` calls functions with `comptime` parameters: types,
 integers and enums as arguments, branches chosen by type, recursion that ends in
 a branch not taken, and owned strings passed through. `modules/templates.cell`

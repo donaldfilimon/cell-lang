@@ -1,5 +1,7 @@
 # List-element ownership admission follow-up
 
+**Status (2026-12-23):** Partly landed: `c314a0e` and `34ea10b` refuse the unsafe aliases. The expected-type ownership walk described here was not built.
+
 Milestone 2 follow-up to `2026-09-08-owned-field-alias.md`. This task is queued
 for design review after the field safety boundary lands. It is not an
 implementation or an assertion that list ownership is complete.

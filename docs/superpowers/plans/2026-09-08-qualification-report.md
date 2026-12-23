@@ -1,5 +1,7 @@
 # Qualification report task
 
+**Status (2026-12-23):** Landed 2026-09-08 (`0b7fc80` to `282e75a`).
+
 Parent: `2026-09-08-full-language-completion.md`, milestone 1.
 
 ## Contract

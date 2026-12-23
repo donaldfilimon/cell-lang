@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: a run-time index cannot read a compile-time value
+const PRIMES = [2, 3, 5]
+fn prime(copy i: Int) -> Int { return match PRIMES[i] { Some(p) => p, None => 0 } }
+pub fn main() { let copy p = prime(1) }

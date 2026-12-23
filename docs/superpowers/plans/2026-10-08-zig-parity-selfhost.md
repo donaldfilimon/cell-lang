@@ -128,7 +128,8 @@ Each step ends with a clean `tools/check.sh` and a commit on `main`.
 4. [x] Scalar evaluator: `comptime expr`, `comptime { }` and module `const`.
 5. [x] Limits, refused effects and forcing-site diagnostics.
 6. [x] `comptime` parameters, `Type` and per-instance specialization.
-7. [ ] Aggregates, frozen recipes and `meta.instantiate`.
+7. [x] Aggregates, frozen recipes and `meta.instantiate`: gate clean and
+       independently reviewed, 2026-12-23.
 
 The design's P01-P11 contracts follow in a separate plan.
 

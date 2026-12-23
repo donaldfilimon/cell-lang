@@ -1,0 +1,4 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: the type of this compile-time value is not known here
+use std.meta
+pub fn main() { let owned xs = meta.instantiate(comptime []) }

@@ -1,5 +1,7 @@
 # Owning `String?` Implementation Plan (sub-project 4)
 
+**Status (2026-12-23):** Landed 2026-09-17 (`b9b35e1` to `c6e7f8a`). Its checkboxes were never ticked; [FEATURES](../../FEATURES.md) has the current state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make `String?` an owner in the C backend: `cell_opt_string_t`.

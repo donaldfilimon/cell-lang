@@ -1,4 +1,0 @@
-// EXPECT: currently-rejected
-// EXPECT-ERROR: cannot be evaluated at compile time yet
-// Owned and borrowed text has no compile-time form yet.
-pub fn main() { let shared text = comptime "x" }

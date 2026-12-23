@@ -3,7 +3,8 @@
 Status: Partial. This is an acceptance map, not an implementation plan or a
 claim of feature parity. It preserves the full language, library, toolchain,
 self-hosting, LSP, highlighting, editor and native-platform objective.
-The full `comptime` design awaits written-spec approval independently.
+The `comptime` design was approved on 2026-12-23 and its first seven steps are
+implemented; the P01-P11 contracts in it are not.
 
 On 2026-12-22 an extraction for Zig `0.18.0-dev.1936+475c4cee8` produced a
 6,797,496-byte inventory with SHA-256
@@ -70,7 +71,7 @@ historical SPEC/AGENTS snapshots do not override live source and newer receipts.
 | Control flow | Partial if/block/match, while/loop, labelled jumps ([labels](../examples/labels.cell), [checker](../src/cell/typecheck.zig)). | Iteration, value-bearing jumps, exhaustive matches/guards, captures, inline control flow, defer/error cleanup and all exits/divergence/unreachable behavior. |
 | Functions | Partial named typed functions/calls. Function values, calling-convention controls, inferred/generic parameters, closures and inline controls incomplete or absent ([function AST](../src/cell/ast.zig)). | Recursive/indirect/inline calls, inference, erased compile-time arguments, reflection, call modifiers and ABI/exact evaluation order. |
 | Errors/optionals | Partial scalar Optional/Result across backends; owning String wrappers C-only ([optional fixture](../examples/optionals.cell), [Result fixture](../examples/results_string.cell)). No Zig error-set/try/catch/errdefer/tracing model. | Error-set inference/merging/casts, propagation/catches/traces, error-only cleanup, nested/resource wrappers, invalid unwraps, optional-pointer representation and exactly-once destruction. Result is not proof of error-union parity. |
-| Comptime/generics/reflection | Absent public evaluator, metatype and general specialization; host Zig comptime is not Cell support ([AST](../src/cell/ast.zig), [Proposed design](superpowers/specs/2026-10-08-full-comptime-interpreter-design.md)). | Complete admitted expression/type/control-flow evaluation; phase separation, dependent/generated types, identity/instantiation, quotas, effects, diagnostics, reflection and runtime materialization. |
+| Comptime/generics/reflection | Partial: evaluation of ordinary functions, constants, `comptime` parameters with `Type`, per-instance specialization and explicit instantiation of owned values ([evaluator](../src/cell/comptime.zig), [parameters](../examples/comptime_params.cell), [recipes](../examples/comptime_recipes.cell), [design](superpowers/specs/2026-10-08-full-comptime-interpreter-design.md)). No reflection, generated types, inference or `inline` control flow. | Complete admitted expression/type/control-flow evaluation; phase separation, dependent/generated types, identity/instantiation, quotas, effects, diagnostics, reflection and runtime materialization. |
 | Assembly | Absent public assembly expression/item ([AST](../src/cell/ast.zig)). | Global/inline assembly, target constraints, clobbers, volatile effects, symbols and executable calling-convention checks. |
 | Atomics/concurrency | General language atomics/TLS absent; atomic ARC refcounts are a narrow runtime substrate ([runtime](../runtime/cell_rt.c)). | Memory orders, compare-exchange success/failure, publication/contended tests, TLS and single-thread controls on each target. Historical Zig async syntax is not current-master functionality; inspect current `std.Io` concurrency instead. |
 | Safety/memory | Partial borrow rules and cleanup with disclosed residuals ([OWNERSHIP.md](OWNERSHIP.md), [leak contracts](../examples/leaks/README.md)). Cell checked indexing returns Optional rather than Zig's bounds trap. | Every illegal-behavior/optimization-mode contract, allocation failure, recursion and lifetime exits. Record deliberate ownership/safety differences; matching nonzero leak pins does not prove cleanup completion. |
@@ -237,7 +238,7 @@ replace executable persistence, cancellation and editing evidence.
 Semantic reachability/type constraints and per-target conditions still need
 resolution across the installed stdlib and builtin APIs. Family partitions are
 discovery controls, not a substitute for operation-level qualification records.
-The full `comptime` interpreter, library algorithms, compiler migration,
+The rest of the `comptime` design (P01-P11), library algorithms, compiler migration,
 language tooling and native qualification remain unfinished. Existing approved
-code receipts and the [Proposed full comptime design](superpowers/specs/2026-10-08-full-comptime-interpreter-design.md)
+code receipts and the [full comptime design](superpowers/specs/2026-10-08-full-comptime-interpreter-design.md)
 are kept separate from this acceptance map.

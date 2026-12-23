@@ -1,0 +1,5 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: a compile-time value has no address
+struct Point { x: Int }
+const ONE = Point { x: 1 }
+pub fn main() { let shared p = &ONE }

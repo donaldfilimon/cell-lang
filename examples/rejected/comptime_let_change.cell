@@ -1,0 +1,3 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: a compile-time name cannot change
+pub fn main() { comptime var n = 1 }

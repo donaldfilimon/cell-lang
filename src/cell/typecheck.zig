@@ -75,6 +75,13 @@ pub const Checker = struct {
     /// canonical name, with the checker that owns each.
     foreign: std.hash_map.String(*Checker) = .empty,
 
+    /// The next expression checked may be a compile-time value that owns
+    /// memory. `checkExprIn` reads and clears it, so it never reaches further
+    /// than the one expression it was set for.
+    accept_frozen: bool = false,
+    /// Inside how many expressions that run at compile time the check is.
+    comptime_depth: u32 = 0,
+
     /// Declared return type of the function whose body is being checked.
     fn_return: Type = types.t_unit,
     /// The `while` bodies enclosing the statement being checked, innermost
@@ -93,6 +100,8 @@ pub const Checker = struct {
         ownership: ast.Ownership,
         mutable: bool,
         ty: Type,
+        /// Bound by `comptime let`.
+        is_comptime: bool = false,
     };
 
     const Entry = struct {
@@ -252,7 +261,11 @@ pub const Checker = struct {
     /// Is `name` taken by any item, so that a new function cannot have it?
     pub fn isDeclared(self: *const Checker, name: []const u8) bool {
         for (self.module.?.items) |item| if (std.mem.eql(u8, itemName(item), name)) return true;
-        return self.findFunction(name) != null;
+        if (self.findFunction(name) != null) return true;
+        // A local spelled like a generated function would shadow it, so a
+        // name the source mentions anywhere is taken too.
+        const source = self.diagnostics.source orelse return false;
+        return std.mem.indexOf(u8, source, name) != null;
     }
 
     pub fn isEnumName(self: *const Checker, name: []const u8) bool {
@@ -591,8 +604,141 @@ pub const Checker = struct {
     }
 
     /// Types that a compile-time value can have today.
-    fn isConstant(ty: Type) bool {
+    pub fn isConstant(ty: Type) bool {
         return ty.isUnknown() or ty.isNumeric() or ty == .boolean or ty == .enum_type;
+    }
+
+    const Question = enum {
+        /// Does a value of this type own memory?
+        owns,
+        /// Has this type no compile-time form?
+        refused,
+    };
+
+    fn ownsMemory(self: *Checker, ty: Type) CheckError!bool {
+        var seen: std.ArrayList([]const u8) = .empty;
+        return self.anyPart(ty, .owns, &seen);
+    }
+
+    /// Ask `question` of every part of `ty`. `seen` ends recursive structs.
+    fn anyPart(self: *Checker, ty: Type, question: Question, seen: *std.ArrayList([]const u8)) CheckError!bool {
+        return switch (ty) {
+            .string => question == .owns,
+            .list => |elem| question == .owns or try self.anyPart(elem.*, question, seen),
+            .optional => |inner| self.anyPart(inner.*, question, seen),
+            .result => |r| try self.anyPart(r.ok.*, question, seen) or try self.anyPart(r.err.*, question, seen),
+            .unit, .func => question == .refused,
+            .struct_type => |name| {
+                for (seen.items) |s| if (std.mem.eql(u8, s, name)) return false;
+                try seen.append(self.arena(), name);
+                const context = self.structContext(name) orelse return true;
+                for (context.structs.get(name).?.fields) |*field| {
+                    if (isArcField(field)) return true;
+                    if (try context.anyPart(try context.resolveTypeQuiet(&field.ty), question, seen)) return true;
+                }
+                return false;
+            },
+            else => false,
+        };
+    }
+
+    pub fn isArcField(field: *const ast.Field) bool {
+        return field.ownership == .arc or (field.ty == .ref and field.ty.ref.ownership == .arc);
+    }
+
+    /// Is `e` a compile-time value by itself: a const, a `comptime let` name,
+    /// a `comptime` expression, or a field or settled index of one?
+    fn isRecipe(self: *const Checker, e: *const ast.Expr) bool {
+        return switch (e.kind) {
+            .comptime_expr => true,
+            .annotated => |a| self.isRecipe(a.value),
+            .ident => |name| if (self.lookup(name)) |sym| sym.is_comptime or self.isConstName(name) else false,
+            .field => |f| self.isImportedConst(e) or self.isRecipe(f.base),
+            .index => |ix| self.isRecipe(ix.base) and (self.comptime_depth > 0 or self.isSettled(ix.index)),
+            else => false,
+        };
+    }
+
+    fn isImportedConst(self: *const Checker, e: *const ast.Expr) bool {
+        if (e.kind != .field or e.kind.field.base.kind != .ident) return false;
+        const qualifier = e.kind.field.base.kind.ident;
+        if (self.lookup(qualifier) != null) return false;
+        const item = self.importedItem(qualifier, e.kind.field.name) orelse return false;
+        return item.kind == .const_def;
+    }
+
+    /// Does `e` use only literals and compile-time values?
+    fn isSettled(self: *const Checker, e: *const ast.Expr) bool {
+        return switch (e.kind) {
+            .int, .float, .bool, .constant => true,
+            .annotated => |a| self.isSettled(a.value),
+            .unary => |u| self.isSettled(u.operand),
+            .binary => |b| self.isSettled(b.left) and self.isSettled(b.right),
+            else => self.isRecipe(e),
+        };
+    }
+
+    /// `meta.instantiate`, the one intrinsic with a run-time result.
+    pub fn isInstantiate(self: *const Checker, callee: *const ast.Expr) bool {
+        var e = callee;
+        while (e.kind == .annotated) e = e.kind.annotated.value;
+        if (e.kind != .field or e.kind.field.base.kind != .ident) return false;
+        const context = self.importedContext(e.kind.field.base.kind.ident) orelse return false;
+        return context.is_compiler and std.mem.eql(u8, e.kind.field.name, "instantiate");
+    }
+
+    fn checkInstantiate(self: *Checker, span: ast.Span, args: []ast.Expr, expected: ?Type) CheckError!Type {
+        if (args.len != 1) {
+            for (args) |*arg| _ = try self.checkExpr(arg);
+            try self.errf(span, "expected 1 argument, found {d}", .{args.len});
+            return types.t_unknown;
+        }
+        self.accept_frozen = true;
+        const ty = try self.checkExprIn(&args[0], expected);
+        if (!ty.isUnknown() and !self.isRecipe(&args[0])) {
+            try self.errf(args[0].span, "'meta.instantiate' takes a compile-time value: a 'const', a 'comptime let' or a 'comptime' expression", .{});
+        }
+        return ty;
+    }
+
+    /// Write `ty` so that this module can resolve it. Null when some part of
+    /// it is unknown or has no spelling.
+    pub fn spell(self: *Checker, ty: Type) CheckError!?ast.TypeExpr {
+        const keep = self.module.?.allocator;
+        switch (ty) {
+            .unknown, .func => return null,
+            .unit => return .unit,
+            .struct_type => |name| return .{ .name = try self.spellNominal(name, self.structContext(name) orelse return null) },
+            .enum_type => |name| return .{ .name = try self.spellNominal(name, self.enumContext(name) orelse return null) },
+            .optional, .list => |inner| {
+                const out = try keep.create(ast.TypeExpr);
+                out.* = try self.spell(inner.*) orelse return null;
+                return if (ty == .list) .{ .list = out } else .{ .optional = out };
+            },
+            .result => |r| {
+                const ok = try keep.create(ast.TypeExpr);
+                const err = try keep.create(ast.TypeExpr);
+                ok.* = try self.spell(r.ok.*) orelse return null;
+                err.* = try self.spell(r.err.*) orelse return null;
+                return .{ .result = .{ .ok = ok, .err = err } };
+            },
+            else => return .{ .name = try types.name(keep, ty) },
+        }
+    }
+
+    /// The name here of a struct or enum that `context` owns.
+    pub fn spellNominal(self: *Checker, identity: []const u8, context: *Checker) CheckError![]const u8 {
+        const keep = self.module.?.allocator;
+        if (context == self) {
+            // Its own names may be written with or without the module's.
+            const start = if (self.unit_name) |unit|
+                (if (std.mem.startsWith(u8, identity, unit) and identity.len > unit.len and identity[unit.len] == '.') unit.len + 1 else 0)
+            else
+                0;
+            return keep.dupe(u8, identity[start..]);
+        }
+        try self.foreign.put(self.allocator, try self.arena().dupe(u8, identity), context);
+        return std.fmt.allocPrint(keep, "{c}{s}", .{ ast.foreign_mark, identity });
     }
 
     /// Read an argument as a type: `Int`, `Point`, `geo.Point` or `[Int]`.
@@ -638,12 +784,7 @@ pub const Checker = struct {
                     else => return te,
                 };
                 const context = self.structContext(identity) orelse self.enumContext(identity) orelse return te;
-                if (context == owner) {
-                    const start = if (owner.unit_name) |unit| unit.len + 1 else 0;
-                    return .{ .name = identity[start..] };
-                }
-                try owner.foreign.put(owner.allocator, try owner.arena().dupe(u8, identity), context);
-                return .{ .name = try std.fmt.allocPrint(keep, "{c}{s}", .{ ast.foreign_mark, identity }) };
+                return .{ .name = try owner.spellNominal(identity, context) };
             },
             .optional, .list => |inner| {
                 const out = try keep.create(ast.TypeExpr);
@@ -699,41 +840,70 @@ pub const Checker = struct {
         } else self.scopes.items.len;
         const inner = try self.arena().dupe(Entry, self.scopes.items[module_len..]);
         const depth = self.depth;
+        const outer = self.comptime_depth;
         self.scopes.shrinkRetainingCapacity(module_len);
         self.depth = 0;
+        self.comptime_depth = 1;
+        self.accept_frozen = true;
         const ty = try self.checkExpr(&def.value);
+        self.comptime_depth = outer;
         self.depth = depth;
         try self.scopes.appendSlice(self.allocator, inner);
 
         try self.checkConstType(def.value.span, ty);
-        if (def.is_public and ty == .enum_type) {
-            // Only a private enum of this module can match here.
-            const at = if (std.mem.indexOfScalar(u8, ty.enum_type, '.')) |dot| dot + 1 else 0;
-            const own = try self.nominalName(ty.enum_type[at..]);
-            if (std.mem.eql(u8, own, ty.enum_type)) try self.publicType(.{ .name = ty.enum_type[at..] }, def.value.span);
-        }
+        if (def.is_public) if (try self.spell(ty)) |written| try self.publicType(written, def.value.span);
         self.scopes.items[index].sym.ty = ty;
         try self.consts_done.put(self.allocator, def, {});
     }
 
     fn checkConstType(self: *Checker, span: ast.Span, ty: Type) CheckError!void {
-        if (isConstant(ty)) return;
+        var seen: std.ArrayList([]const u8) = .empty;
+        if (isConstant(ty) or !try self.anyPart(ty, .refused, &seen)) return;
         try self.errf(span, "a 'const' of type {s} is not implemented", .{try self.typeName(ty)});
     }
 
     fn checkConst(self: *Checker, def: *ast.ConstDef) CheckError!void {
         const written = def.ty orelse return; // `inferConst` checked the value
         const want = try self.resolveTypeQuiet(&written);
+        self.comptime_depth += 1;
+        self.accept_frozen = true;
         const actual = try self.checkExprIn(&def.value, want);
+        self.comptime_depth -= 1;
         if (needsTypeError(want, actual, &def.value)) {
             try self.errf(def.value.span, "cannot initialize a binding of type {s} with a value of type {s}", .{ try self.typeName(want), try self.typeName(actual) });
         } else try self.checkConstType(def.value.span, want);
+    }
+
+    /// A compile-time value has no storage, so a callee cannot write to it. A
+    /// scalar goes by value on every backend.
+    fn refuseExclusiveRecipe(self: *Checker, c: *const CallExpr) CheckError!void {
+        var target = c.callee;
+        while (target.kind == .annotated) target = target.kind.annotated.value;
+        const def = switch (target.kind) {
+            .ident => |name| if (self.isLocal(name)) null else self.findFunction(name),
+            .field => |f| if (f.base.kind == .ident and !self.isLocal(f.base.kind.ident))
+                (if (self.importedContext(f.base.kind.ident)) |context| context.findFunction(f.name) else null)
+            else
+                null,
+            else => null,
+        } orelse return;
+        for (c.args, 0..) |*arg, i| {
+            if (i >= def.params.len) return;
+            const p = def.params[i];
+            if (p.ownership != .exclusive and !(p.ty == .ref and p.ty.ref.ownership == .exclusive)) continue;
+            // `exclusive X` and `&mut X` are refused where they are written.
+            if (arg.kind == .annotated or arg.kind == .unary or !self.isRecipe(arg)) continue;
+            const ty = if (arg.kind == .ident) (if (self.lookup(arg.kind.ident)) |sym| sym.ty else types.t_unknown) else types.t_unknown;
+            if (!ty.isUnknown() and isConstant(ty)) continue;
+            try self.errf(arg.span, "a compile-time value cannot be passed as 'exclusive'", .{});
+        }
     }
 
     /// A const has no storage to write to or to lend for writing.
     fn refuseConstWrite(self: *Checker, target: *const ast.Expr) CheckError!void {
         const name = ast.rootName(target) orelse return;
         if (self.isConstName(name)) return self.errf(target.span, "cannot change constant '{s}'", .{name});
+        if (self.lookup(name)) |sym| if (sym.is_comptime) return self.errf(target.span, "cannot change compile-time name '{s}'", .{name});
         // `module.NAME`
         var e = target;
         while (e.kind == .annotated) e = e.kind.annotated.value;
@@ -872,6 +1042,9 @@ pub const Checker = struct {
             .let => |*l| {
                 const annotated: ?Type = if (l.ty) |t| try self.resolveType(&t, stmt.span) else null;
                 var bound: Type = annotated orelse types.t_unknown;
+                if (l.is_comptime and l.ownership != .owned and l.ownership != .copy) {
+                    try self.errf(stmt.span, "a 'comptime let' is 'copy' or 'owned', not '{s}'", .{@tagName(l.ownership)});
+                }
                 const annotated_unit = annotated != null and annotated.?.tag() == .unit;
                 if (annotated_unit) try self.refuseUnitValue(stmt.span, types.t_unit);
                 if (annotated == null) {
@@ -888,6 +1061,7 @@ pub const Checker = struct {
                     }
                 }
                 if (l.value) |*v| {
+                    self.accept_frozen = l.is_comptime;
                     const actual = try self.checkExprIn(v, annotated);
                     if (annotated) |want| {
                         // A `let` of `()` is already refused above. Skip the
@@ -908,6 +1082,7 @@ pub const Checker = struct {
                     .ownership = l.ownership,
                     .mutable = l.mutable,
                     .ty = bound,
+                    .is_comptime = l.is_comptime,
                 });
             },
 
@@ -993,6 +1168,19 @@ pub const Checker = struct {
     /// Only direct literals take a width from their destination. Check the
     /// entire signed expression once, before visiting its unsigned token.
     fn checkExprIn(self: *Checker, expr: *ast.Expr, expected: ?Type) CheckError!Type {
+        const accepted = self.accept_frozen;
+        self.accept_frozen = false;
+        const ty = try self.checkExprKind(expr, expected);
+        // A compile-time value that owns memory has no owner at run time until
+        // one is made, and making one is never implicit.
+        if (!accepted and self.isRecipe(expr) and try self.ownsMemory(ty)) {
+            try self.errf(expr.span, "this compile-time value of type {s} owns memory; 'meta.instantiate' makes a run-time value from it", .{try self.typeName(ty)});
+            return types.t_unknown;
+        }
+        return ty;
+    }
+
+    fn checkExprKind(self: *Checker, expr: *ast.Expr, expected: ?Type) CheckError!Type {
         if (expr.integerLiteral()) |n| {
             const want = expected orelse types.t_int;
             const target = if (want.integerBits() != null) want else types.t_int;
@@ -1027,11 +1215,17 @@ pub const Checker = struct {
                 return types.t_unknown;
             },
             .comptime_expr => |*c| {
-                c.slot = if (expected) |want| (if (want.isNumeric()) try self.typeName(want) else null) else null;
+                c.slot = if (expected) |want| try self.spell(want) else null;
+                self.comptime_depth += 1;
+                defer self.comptime_depth -= 1;
+                self.accept_frozen = true;
                 return try self.checkExprIn(c.value, expected);
             },
 
-            .call => |*c| return try self.checkCall(expr.span, c),
+            .call => |*c| {
+                if (self.isInstantiate(c.callee) and !self.isLocal(ast.rootName(c.callee).?)) return try self.checkInstantiate(expr.span, c.args, expected);
+                return try self.checkCall(expr.span, c);
+            },
             .binary => |*b| return try self.checkBinary(expr.span, b),
             .field => |*f| return try self.checkField(expr.span, f),
             .index => |*ix| return try self.checkIndex(expr.span, ix),
@@ -1044,6 +1238,7 @@ pub const Checker = struct {
                     // of a type here, so a borrow has its operand's type.
                     .ref_shared, .ref_exclusive => {
                         if (u.op == .ref_exclusive) try self.refuseConstWrite(u.operand);
+                        if (!isConstant(operand) and self.isRecipe(u.operand)) try self.errf(expr.span, "a compile-time value has no address", .{});
                         return operand;
                     },
                     .not => {
@@ -1282,6 +1477,7 @@ pub const Checker = struct {
 
             .annotated => |a| {
                 if (a.ownership == .exclusive) try self.refuseConstWrite(a.value);
+                self.accept_frozen = true; // the whole prefixed value answers for it
                 return try self.checkExprIn(a.value, expected);
             },
 
@@ -1331,6 +1527,7 @@ pub const Checker = struct {
     fn checkCall(self: *Checker, span: ast.Span, c: *const CallExpr) CheckError!Type {
         if (self.templateCallee(c.callee)) |template| return self.checkTemplateCall(span, c, template);
         const callee = try self.checkExpr(c.callee);
+        try self.refuseExclusiveRecipe(c);
 
         // Each argument is walked exactly once and its type kept. Recomputing
         // it later from the node would have to reimplement `checkExpr` without
@@ -1474,7 +1671,7 @@ pub const Checker = struct {
         });
     }
 
-    fn enumContext(self: *Checker, name: []const u8) ?*Checker {
+    pub fn enumContext(self: *Checker, name: []const u8) ?*Checker {
         if (self.foreign.get(name)) |context| if (context.enums.contains(name)) return context;
         if (self.enums.contains(name)) return self;
         for (self.import_contexts.items) |context| if (context.enumContext(name)) |found| return found;
@@ -1511,7 +1708,7 @@ pub const Checker = struct {
         try self.errf(span, "enum '{s}' has no variant '{s}'", .{ identity, pattern.variant });
     }
 
-    fn structContext(self: *Checker, name: []const u8) ?*Checker {
+    pub fn structContext(self: *Checker, name: []const u8) ?*Checker {
         if (self.foreign.get(name)) |context| if (context.structs.contains(name)) return context;
         if (self.structs.contains(name)) return self;
         for (self.import_contexts.items) |context| if (context.structContext(name)) |found| return found;
@@ -1581,6 +1778,7 @@ pub const Checker = struct {
             }
         }
 
+        self.accept_frozen = true; // reading a field makes no owner
         const base = try self.checkExpr(f.base);
         if (base.isUnknown()) return types.t_unknown;
         const struct_name = switch (base) {
@@ -1607,8 +1805,13 @@ pub const Checker = struct {
     /// panic). The index is `Int`; other integer widths are refused rather
     /// than truncated. Anything else names the base type and stays unknown.
     fn checkIndex(self: *Checker, span: ast.Span, ix: *const IndexExpr) CheckError!Type {
+        self.accept_frozen = true;
         const base = try self.checkExpr(ix.base);
         const index = try self.checkExpr(ix.index);
+        if (self.comptime_depth == 0 and self.isRecipe(ix.base) and !self.isSettled(ix.index)) {
+            try self.errf(ix.index.span, "a run-time index cannot read a compile-time value; make a run-time one with 'meta.instantiate'", .{});
+            return types.t_unknown;
+        }
         if (!index.isUnknown() and index.tag() != .int) {
             try self.errf(ix.index.span, "index must be Int, found {s}", .{
                 try self.typeName(index),
@@ -1660,7 +1863,13 @@ pub const Checker = struct {
             return types.t_unknown;
         };
 
-        for (sl.fields) |*fi| {
+        for (sl.fields, 0..) |*fi, i| {
+            // The backends disagree on which of two values wins.
+            for (sl.fields[0..i]) |earlier| {
+                if (!std.mem.eql(u8, earlier.name, fi.name)) continue;
+                try self.errf(fi.span, "field '{s}' is set twice", .{fi.name});
+                break;
+            }
             var found = false;
             for (def.fields) |field| {
                 if (!std.mem.eql(u8, field.name, fi.name)) continue;

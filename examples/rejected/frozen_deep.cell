@@ -1,0 +1,9 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: nested more than 64 levels
+// The generated literal would overflow the stack of the checker.
+use std.meta
+struct N { kids: [N] }
+fn id(owned x: N) -> N { return x }
+fn build(copy n: Int) -> N { var v = N { kids: [] } var i = 0 while i < n { v = N { kids: [id(owned v)] } i = i + 1 } return v }
+const DEEP = build(600)
+pub fn main() { let owned d = meta.instantiate(DEEP) }

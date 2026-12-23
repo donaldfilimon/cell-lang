@@ -1,5 +1,7 @@
 # FLOW-03: `loop` and Zig-style Loop Labels Implementation Plan
 
+**Status (2026-12-23):** Landed 2026-09-22 (`16fd34c`). Its checkboxes were never ticked; [FEATURES](../../FEATURES.md) has the current state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add `loop { }` (exactly `while true { }`) and Zig-style loop labels (`outer: while c { }`, `outer: loop { }`, `break :outer`, `continue :outer`) to Cell, lowered correctly on the C, LLVM and MLIR backends, with borrowck, drops and leak pins that account for a jump leaving several loops at once.

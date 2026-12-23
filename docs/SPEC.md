@@ -1595,7 +1595,8 @@ let copy c: Byte? = xs[i]
 
 ### 6.12 Compile-time expressions
 
-**Status: implemented for integers, floats, `Bool` and payload-free enums.**
+**Status: implemented for scalars, payload-free enums, `String`, structs, lists,
+optionals and `Result`.**
 
 ```cell
 let copy total: Int = comptime fib(10)
@@ -1620,8 +1621,36 @@ rest of the expression, so `comptime a + b` is `comptime (a + b)`.
 - `return`, `break` and `continue` may not leave the expression. Inside one,
   a jump may leave an initializer or an assigned value, but not an operand.
 - The ownership rules hold inside it as they do at run time.
-- Strings, structs, lists, optionals and `Result` have no compile-time form yet
-  and are refused. `comptime let` is not implemented.
+- `comptime let NAME = value` names a compile-time value for the rest of its
+  block. It cannot change, and `comptime var` is refused; use a `var` inside a
+  `comptime { }` block.
+- Inside an evaluation an `exclusive` struct or `String` argument is written back
+  when the call returns. Binding an exclusive borrow of one to a name, comparing
+  two structs and a struct with an `arc` field are refused.
+
+**Values that own memory.** A compile-time `String` or list, or a struct,
+optional or `Result` that contains one, is a recipe with no owner. Wherever a
+value would need one (a binding, an argument, `return`, a field, a list element
+or the tail of a branch) it is refused until the program asks:
+
+```cell
+use std.meta
+const PRIMES = [2, 3, 5, 7]
+
+let owned mine = meta.instantiate(PRIMES)   // a new list on every call
+let copy third = PRIMES[2]                  // reading a part needs no owner
+```
+
+- `meta.instantiate(x)` takes a constant, a `comptime let` name, a `comptime`
+  expression, or a field or element of one, and nothing else.
+- A field or element is read while compiling, so the index must be known then. A
+  part that itself owns memory is again a recipe.
+- `None`, `[]`, `Ok` and `Err` need a declared type to become a value.
+- A value nested more than 64 structs, lists or wrappers deep cannot become a
+  run-time value.
+- A struct literal may set each field once.
+- A value without memory of its own, such as a struct of integers, is used
+  directly. Neither kind has an address.
 
 Each `comptime` expression or constant is one request with its own limits: 1000
 loop iterations after the first ones, 1,000,000 operations, 256 calls in
@@ -1634,7 +1663,7 @@ time.
 ### 6.13 Compile-time parameters
 
 **Status: implemented for `Type`, integers, floats, `Bool` and payload-free
-enums.**
+enums. Strings and aggregates are refused as `comptime` arguments.**
 
 ```cell
 fn identity(comptime copy T: Type, owned value: T) -> T { return value }
@@ -2082,7 +2111,7 @@ function.
 
 ### 8.6 Constants
 
-**Status: implemented for integers, floats, `Bool` and payload-free enums.**
+**Status: implemented for every type that `comptime` can produce (6.12).**
 
 ```cell
 const BASE: Int = 10
@@ -2093,7 +2122,8 @@ A module constant is evaluated at compile time under the rules of section
 6.12. Its type may be left out, and constants may use each other in any order
 but not in a circle. Every use, including `module.NAME` for a `pub` constant,
 becomes the value itself, so a constant has no address, no storage and no
-symbol in the C ABI. Assigning to one, or passing it as `exclusive`, is refused.
+symbol of its own in the C ABI. A constant that owns memory follows the recipe
+rule of 6.12. Assigning to one, or passing it as `exclusive`, is refused.
 Constants share a namespace with functions, and a local name hides one.
 
 ---
@@ -2571,7 +2601,8 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | Block expression lowering | implemented |
 | Block expression typing (tail expression is the value; `if` branches must agree) | implemented 2026-09-15 |
 | Indexing `a[i]` | implemented for `String` and `[Byte]` as `Byte?`, and for `[Int]`/`[Int32]`/`[Float]`/`[Bool]` as the element's optional (C, 2026-09-17; LLVM and MLIR since 2026-09-22, IR step (b), calling the same runtime readers); `[String]`, an `arc` base and indexed assignment refused |
-| `comptime expr` and `comptime { }` | implemented for scalars and payload-free enums (6.12) |
+| `comptime expr`, `comptime { }` and `comptime let` | implemented for scalars, enums, `String`, structs, lists, optionals and `Result` (6.12) |
+| `meta.instantiate` | implemented; required wherever a compile-time value needs an owner (6.12) |
 | `comptime` parameters and `Type` | implemented; no argument inference (6.13) |
 
 ### Statements
@@ -2708,7 +2739,7 @@ type       = "[" type "]"
            | ident [ "." ident ] [ "?" ] ;
 
 stmt       = let_stmt | return_stmt | assign_or_expr_stmt ;
-let_stmt   = ( "let" | "var" ) [ "mut" ] [ ownership ] ident
+let_stmt   = ( "let" | "var" | "comptime" "let" ) [ "mut" ] [ ownership ] ident
              [ ":" type ] [ "=" expr ] [ ";" ] ;
 return_stmt = "return" [ expr ] [ ";" ] ;
 assign_or_expr_stmt = expr [ "=" expr ] [ ";" ] ;

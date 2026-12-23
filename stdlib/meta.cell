@@ -5,3 +5,9 @@
 // Let the current compile-time request run up to `count` loop iterations
 // after the first ones, over all its loops. Never lowers the limit.
 pub fn set_eval_branch_quota(copy count: Int);
+
+// Make a run-time value from a compile-time one: a `const`, a `comptime let`
+// name or a `comptime` expression. Each call makes its own, with its own
+// memory. Called with the value alone, `meta.instantiate(NAMES)`; the compiler
+// knows T.
+pub fn instantiate(comptime copy T: Type, owned value: T) -> T;

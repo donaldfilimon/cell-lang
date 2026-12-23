@@ -1,0 +1,46 @@
+// EXPECT-OUTPUT-ESCAPED: 8\n7\n-1\n8080\n6\n3\n17\n101\n2\n1
+// A compile-time String or list is a recipe. It has no owner until
+// `meta.instantiate` makes one, and each call makes another.
+use std.meta
+pub fn print_int(copy value: Int);
+pub fn str_len(shared s: String) -> Int;
+
+struct Config { owned name: String, port: Int, owned codes: [Int] }
+
+const PRIMES = [2, 3, 5, 7]
+const NAME = "cell"
+const CONFIG = Config { name: "server", port: 8080, codes: [200, 404] }
+const COPY = PRIMES
+
+fn prime(copy i: Int) -> Int {
+    let owned all = meta.instantiate(COPY)
+    return match all[i] { Some(p) => p, None => 0 }
+}
+
+fn main() {
+    let owned a = meta.instantiate(NAME)
+    let owned b = meta.instantiate(NAME)
+    print_int(str_len(shared a) + str_len(shared b))
+    // Reading part of a recipe needs no owner.
+    print_int(match PRIMES[3] { Some(p) => p, None => -1 })
+    print_int(match PRIMES[9] { Some(p) => p, None => -1 })
+    print_int(CONFIG.port)
+    let owned name = meta.instantiate(CONFIG.name)
+    print_int(str_len(shared name))
+    print_int(prime(1))
+    print_int(comptime {
+        var sum = 0
+        var i = 0
+        while i < 4 {
+            sum = sum + match PRIMES[i] { Some(p) => p, None => 0 }
+            i = i + 1
+        }
+        sum
+    })
+    let copy letter_e: Byte = 101
+    print_int(match NAME[1] { Some(c) => if c == letter_e { 101 } else { 0 }, None => 0 })
+    comptime let owned pair = [1, 2]
+    let owned mine = meta.instantiate(pair)
+    print_int(match mine[1] { Some(n) => n, None => 0 })
+    print_int(comptime if meta.instantiate(NAME) == "cell" { 1 } else { 0 })
+}
