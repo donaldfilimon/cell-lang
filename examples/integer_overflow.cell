@@ -1,0 +1,47 @@
+// EXPECT-OUTPUT-ESCAPED: 9223372036854775807\n-9223372036854775808\n127\n-128\n-127\n255\n0\n254\n42\n10\n20\n30
+// Integer `+`, `-`, `*` and negation are checked at the operand's own width.
+// These results sit exactly on a limit, so none of them panics; one step
+// further aborts on every backend (tools/check.sh, "overflow aborts").
+pub fn print_int(copy value: Int);
+
+fn add(copy a: Int, copy b: Int) -> Int { return a + b }
+fn sub(copy a: Int, copy b: Int) -> Int { return a - b }
+fn mul(copy a: Int, copy b: Int) -> Int { return a * b }
+fn add8(copy a: Int8, copy b: Int8) -> Int8 { return a + b }
+fn sub8(copy a: Int8, copy b: Int8) -> Int8 { return a - b }
+fn neg8(copy a: Int8) -> Int8 { return -a }
+fn addu8(copy a: UInt8, copy b: UInt8) -> UInt8 { return a + b }
+fn subu8(copy a: UInt8, copy b: UInt8) -> UInt8 { return a - b }
+fn mulu8(copy a: UInt8, copy b: UInt8) -> UInt8 { return a * b }
+
+fn show(copy condition: Bool, copy value: Int) {
+    if condition { print_int(value) } else { print_int(-1) }
+}
+
+fn first() -> Int { print_int(10) return 1 }
+fn second() -> Int { print_int(20) return 29 }
+
+pub fn main() {
+    print_int(add(9223372036854775806, 1))
+    print_int(sub(-9223372036854775807, 1))
+    let copy big: Int8 = 127
+    let copy small: Int8 = -128
+    let copy one: Int8 = 1
+    let copy almost: Int8 = 126
+    let copy negative: Int8 = -127
+    show(add8(almost, one) == big, 127)
+    show(sub8(negative, one) == small, -128)
+    show(neg8(big) == negative, -127)
+    let copy full: UInt8 = 255
+    let copy unit: UInt8 = 1
+    let copy zero: UInt8 = 0
+    let copy half: UInt8 = 127
+    let copy two: UInt8 = 2
+    let copy even: UInt8 = 254
+    show(addu8(even, unit) == full, 255)
+    show(subu8(full, full) == zero, 0)
+    show(mulu8(half, two) == even, 254)
+    print_int(mul(-6, -7))
+    // Operands evaluate once, left before right.
+    print_int(first() + second())
+}

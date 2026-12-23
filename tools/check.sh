@@ -2702,6 +2702,52 @@ if grep -q 'cell_assert' runtime/cell_rt.h; then
         && pass "cell run forwards a signal death as 128+signo (assert(false) -> 134)" \
         || fail "cell run of an aborting program returned $rc, want 134 (128 + SIGABRT)"
 fi
+# One step past a limit must abort with the runtime's message on every backend.
+# A wrapped or undefined result exits normally, so the status is the check.
+overflow_case() {
+    _name=$1; _want=$2; _body=$3
+    printf 'pub fn print_int(copy value: Int);\n%s\n' "$_body" > "$TMP/overflow.cell"
+    for _target in c llvm mlir; do
+        rm -f "$TMP/overflow_bin"
+        case $_target in
+        c)
+            "$CELL" emit "$TMP/overflow.cell" > "$TMP/overflow.c" 2>/dev/null \
+                && cc -O2 -I runtime "$TMP/overflow.c" runtime/cell_rt.c -o "$TMP/overflow_bin" 2>/dev/null ;;
+        llvm)
+            "$CELL" emit --target=llvm "$TMP/overflow.cell" > "$TMP/overflow.ll" 2>/dev/null \
+                && cc -O2 -Wno-override-module -x ir "$TMP/overflow.ll" -c -o "$TMP/overflow.o" 2>/dev/null \
+                && cc "$TMP/overflow.o" "$TMP/rt.o" -o "$TMP/overflow_bin" 2>/dev/null ;;
+        mlir)
+            if [ ! -x "$LLVM_BIN/mlir-opt" ] || [ ! -x "$LLVM_BIN/mlir-translate" ] || [ ! -x "$LLVM_BIN/llc" ]; then
+                skip "overflow aborts: $_name (mlir) (LLVM tools not found in $LLVM_BIN)"
+                continue
+            fi
+            # Unquoted pipeline: it is a list of flags and must split.
+            "$CELL" emit --target=mlir "$TMP/overflow.cell" > "$TMP/overflow.mlir" 2>/dev/null \
+                && "$LLVM_BIN/mlir-opt" "$TMP/overflow.mlir" $(mlir_pipeline "$TMP/overflow.mlir") -o "$TMP/overflow_low.mlir" 2>/dev/null \
+                && "$LLVM_BIN/mlir-translate" --mlir-to-llvmir "$TMP/overflow_low.mlir" -o "$TMP/overflow_m.ll" 2>/dev/null \
+                && "$LLVM_BIN/llc" -filetype=obj "$TMP/overflow_m.ll" -o "$TMP/overflow.o" 2>/dev/null \
+                && cc "$TMP/overflow.o" "$TMP/drv.c" "$TMP/rt.o" -o "$TMP/overflow_bin" 2>/dev/null ;;
+        esac
+        if [ ! -x "$TMP/overflow_bin" ]; then
+            fail "overflow aborts: $_name ($_target) did not build"
+            continue
+        fi
+        CELL_NO_CRASH_REPORTER=1 "$TMP/overflow_bin" > "$TMP/overflow.log" 2>&1; rc=$?
+        [ $rc -eq 134 ] && grep -q "^cell panic: $_want" "$TMP/overflow.log" \
+            && pass "overflow aborts: $_name ($_target)" \
+            || fail "overflow aborts: $_name ($_target) exited $rc: $(head -1 "$TMP/overflow.log")"
+    done
+}
+overflow_case 'Int add' 'integer addition' \
+    'fn f(copy a: Int, copy b: Int) -> Int { return a + b } pub fn main() { print_int(f(9223372036854775807, 1)) }'
+overflow_case 'Int8 sub' 'integer subtraction' \
+    'fn f(copy a: Int8, copy b: Int8) -> Bool { return a - b == a } pub fn main() { if f(-128, 1) { print_int(1) } }'
+overflow_case 'UInt32 mul' 'integer multiplication' \
+    'fn f(copy a: UInt32, copy b: UInt32) -> Bool { return a * b == a } pub fn main() { if f(65536, 65536) { print_int(1) } }'
+overflow_case 'Int16 negation' 'integer subtraction' \
+    'fn f(copy a: Int16) -> Bool { return -a == a } pub fn main() { if f(-32768) { print_int(1) } }'
+
 # Output redirected into a file that already holds text must append to it.
 # The driver's writers once started at file offset 0 whatever the descriptor's
 # position, so `cell emit >> file` replaced the earlier contents and the

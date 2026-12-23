@@ -122,8 +122,8 @@ No product code changed or full code gate was rerun for this documentation work.
 
 Each step ends with a clean `tools/check.sh` and a commit on `main`.
 
-1. [ ] NaN `!=` agrees on C, LLVM and MLIR.
-2. [ ] Integer `+ - *` and negation panic on overflow on every backend.
+1. [x] NaN `!=` agrees on C, LLVM and MLIR.
+2. [x] Integer `+ - *` and negation panic on overflow on every backend.
 3. [ ] `src/cell/semantic.zig` retains checked types, declarations and facts.
 4. [ ] Scalar evaluator: `comptime expr`, `comptime { }` and module `const`.
 5. [ ] Limits, refused effects and forcing-site diagnostics.

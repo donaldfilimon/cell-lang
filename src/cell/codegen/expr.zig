@@ -220,21 +220,19 @@ pub fn emitBinary(self: *Generator, b: anytype, indent: usize) EmitError!void {
             try out.writeAll("); })");
             return;
         },
-        .div, .rem => {
+        .add, .sub, .mul, .div, .rem => {
             const left = try self.inferExpr(b.left);
             const right = try self.inferExpr(b.right);
             const ty = if (cg_helpers.integerLiteral(b.left) and cg_helpers.integerInfo(right) != null) right else left;
-            // Division by zero and MIN / -1 are undefined in C. Only a
-            // positive literal divisor rules out both.
-            if (!cg_helpers.positiveIntegerLiteral(b.right)) if (cg_helpers.integerInfo(ty)) |info| {
+            if (cg_helpers.integerInfo(ty)) |info| if (checkedArithmetic(b.op, b.left, b.right, info.bits, info.signed)) |helper| {
                 const id = self.temp_counter;
                 self.temp_counter += 1;
-                try out.print("({{ {s} _div_left_{d} = ", .{ ty.text, id });
+                try out.print("({{ {s} _int_left_{d} = ", .{ ty.text, id });
                 try self.emitExpr(b.left, indent);
-                try out.print("; {s} _div_right_{d} = ", .{ ty.text, id });
+                try out.print("; {s} _int_right_{d} = ", .{ ty.text, id });
                 try self.emitExpr(b.right, indent);
-                try out.print("; ({s})cell_int_{s}((uint64_t)_div_left_{d}, (uint64_t)_div_right_{d}, {d}, {}); }})", .{
-                    ty.text, if (b.op == .div) "div" else "rem", id, id, info.bits, info.signed,
+                try out.print("; ({s}){s}((uint64_t)_int_left_{d}, (uint64_t)_int_right_{d}, {d}, {}); }})", .{
+                    ty.text, helper, id, id, info.bits, info.signed,
                 });
                 return;
             };
@@ -259,6 +257,26 @@ pub fn emitBinary(self: *Generator, b: anytype, indent: usize) EmitError!void {
         .bit_and, .bit_or, .bit_xor, .shl, .shr => unreachable,
     });
     try self.emitExpr(b.right, indent);
+}
+
+/// The runtime helper integer arithmetic needs, or null when the C operator
+/// cannot fail: `hir.checkedArithmetic` asked of the AST. Signed overflow,
+/// division by zero and MIN / -1 are undefined in C, and narrow operands would
+/// otherwise promote to `int` and skip their own width.
+fn checkedArithmetic(op: ast.BinaryOp, left: *const ast.Expr, right: *const ast.Expr, bits: u7, signed: bool) ?[]const u8 {
+    if (op == .div or op == .rem) {
+        if (cg_helpers.positiveIntegerLiteral(right)) return null;
+        return if (op == .div) "cell_int_div" else "cell_int_rem";
+    }
+    if (left.integerLiteral()) |a| if (right.integerLiteral()) |b| {
+        if (ast.literalResultFits(op, a, b, bits, signed)) return null;
+    };
+    return switch (op) {
+        .add => "cell_int_add",
+        .sub => "cell_int_sub",
+        .mul => "cell_int_mul",
+        else => unreachable,
+    };
 }
 
 /// The expression inside an `if (...)`, `while (...)` or match-guard
@@ -448,6 +466,15 @@ pub fn emitUnary(self: *Generator, op: ast.UnaryOp, operand: *const ast.Expr, in
         .neg => {
             // Fold the full signed value before spelling the constant.
             if (operand.integerLiteral()) |v| return cg_helpers.writeInteger(out, -v);
+            const ty = try self.inferExpr(operand);
+            if (cg_helpers.integerInfo(ty)) |info| {
+                const id = self.temp_counter;
+                self.temp_counter += 1;
+                try out.print("({{ {s} _int_right_{d} = ", .{ ty.text, id });
+                try self.emitExpr(operand, indent);
+                try out.print("; ({s})cell_int_sub(0, (uint64_t)_int_right_{d}, {d}, {}); }})", .{ ty.text, id, info.bits, info.signed });
+                return;
+            }
             // Keep two dynamic negations separate from a C pre-decrement.
             const inner = unwrapAnnotated(operand);
             const nested = inner.kind == .unary and inner.kind.unary.op == .neg;

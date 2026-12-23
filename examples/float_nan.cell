@@ -1,0 +1,30 @@
+// NaN is unequal to everything, itself included, so `!=` is true and every
+// other comparison is false (IEEE 754). Both float widths, and the ordinary
+// values beside them, must agree on all three backends.
+// EXPECT-OUTPUT: 11011
+
+pub fn print_int(copy value: Int);
+pub fn float32_from_float(copy v: Float) -> Float32;
+
+fn flag(copy condition: Bool, copy weight: Int) -> Int {
+    return if condition { weight } else { 0 }
+}
+
+fn others(copy a: Float, copy b: Float) -> Bool {
+    return a == b || a < b || a <= b || a > b || a >= b
+}
+
+pub fn main() {
+    let copy zero: Float = 0.0
+    let copy nan: Float = zero / zero
+    let copy zero32: Float32 = float32_from_float(0.0)
+    let copy nan32: Float32 = zero32 / zero32
+    var copy total: Int = 0
+    total = total + flag(nan != nan, 1)
+    total = total + flag(nan != 1.0, 10)
+    total = total + flag(others(nan, nan), 100)
+    total = total + flag(nan32 != nan32, 1000)
+    total = total + flag(1.5 != 2.5, 10000)
+    total = total + flag(zero != zero, 100000)
+    print_int(total)
+}

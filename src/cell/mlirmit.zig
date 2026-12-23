@@ -1084,7 +1084,7 @@ const Emitter = struct {
         const right = try self.emitExpr(right_e);
         if (right.isNone()) return right;
         if (op == .shl or op == .shr) return self.emitCheckedShift(op, left_e, right_e, left, right);
-        if (hir.needsCheckedDivision(op, left_e, right_e)) return self.emitCheckedDivision(op, left_e, right_e, left, right);
+        if (hir.checkedArithmetic(op, left_e, right_e)) |runtime| return self.emitCheckedInteger(runtime, left_e.ty, right_e.span, left, right);
 
         const float = isFloat(left.ty);
         const unsigned = left_e.ty.isUnsigned();
@@ -1108,11 +1108,11 @@ const Emitter = struct {
             },
             .eq, .ne, .lt, .le, .gt, .ge => {
                 if (float) {
-                    // Ordered predicates: a NaN operand compares false, which
-                    // is what a source-level comparison means.
+                    // A NaN operand compares false, except under `!=`: NaN is
+                    // unequal to everything, so that one is unordered.
                     const pred: []const u8 = switch (op) {
                         .eq => "oeq",
-                        .ne => "one",
+                        .ne => "une",
                         .lt => "olt",
                         .le => "ole",
                         .gt => "ogt",
@@ -1177,19 +1177,19 @@ const Emitter = struct {
 
     /// `arith.divsi`/`remsi` by zero and MIN / -1 are undefined, so the
     /// runtime divides and panics instead.
-    fn emitCheckedDivision(self: *Emitter, op: ast.BinaryOp, left_e: *const hir.Expr, right_e: *const hir.Expr, left: Value, right: Value) EmitError!Value {
-        if (!try self.fits(right_e.span, right.ty, left.ty, "an integer divisor")) return Value.none;
-        const width = hir.integerBitWidth(left_e.ty).?;
-        const signed = !left_e.ty.isUnsigned();
-        const dividend = try self.widenShiftInteger(left, signed);
-        const divisor = try self.widenShiftInteger(right, signed);
+    fn emitCheckedInteger(self: *Emitter, runtime: hir.Runtime, ty: hir.Ty, right_span: ast.Span, left: Value, right: Value) EmitError!Value {
+        if (!try self.fits(right_span, right.ty, left.ty, "an integer operand")) return Value.none;
+        const width = hir.integerBitWidth(ty).?;
+        const signed = !ty.isUnsigned();
+        const lhs = try self.widenShiftInteger(left, signed);
+        const rhs = try self.widenShiftInteger(right, signed);
         const width_value = try self.nextSsa();
         try self.line("{s} = arith.constant {d} : i32", .{ width_value, width });
         const signed_value = try self.nextSsa();
         try self.line("{s} = arith.constant {d} : i1", .{ signed_value, @intFromBool(signed) });
         const wide = try self.nextSsa();
         try self.line("{s} = func.call @{s}({s}, {s}, {s}, {s})" ++ runtime_flag_signature, .{
-            wide, if (op == .div) "cell_int_div" else "cell_int_rem", dividend, divisor, width_value, signed_value,
+            wide, runtime.callee().symbol, lhs, rhs, width_value, signed_value,
         });
         if (width == 64) return .{ .text = wide, .ty = left.ty };
         const narrowed = try self.nextSsa();
@@ -1240,16 +1240,15 @@ const Emitter = struct {
 
         const operand = try self.emitExpr(operand_e);
         if (operand.isNone()) return operand;
+        if (op == .neg and !isFloat(operand.ty)) {
+            const zero = try self.nextSsa();
+            try self.line("{s} = arith.constant 0 : {s}", .{ zero, operand.ty });
+            return self.emitCheckedInteger(.int_sub, operand_e.ty, operand_e.span, .{ .text = zero, .ty = operand.ty }, operand);
+        }
         const s = try self.nextSsa();
         switch (op) {
             .neg => {
-                if (isFloat(operand.ty)) {
-                    try self.line("{s} = arith.negf {s} : {s}", .{ s, operand.text, operand.ty });
-                } else {
-                    const zero = try self.nextSsa();
-                    try self.line("{s} = arith.constant 0 : {s}", .{ zero, operand.ty });
-                    try self.line("{s} = arith.subi {s}, {s} : {s}", .{ s, zero, operand.text, operand.ty });
-                }
+                try self.line("{s} = arith.negf {s} : {s}", .{ s, operand.text, operand.ty });
                 return .{ .text = s, .ty = operand.ty };
             },
             .not => {
@@ -2476,7 +2475,7 @@ test "a function becomes a func.func with memref slots" {
     defer e.deinit();
     try expectContains(e.text, "func.func @cell_add(%arg0: i64, %arg1: i64) -> i64");
     try expectContains(e.text, "memref.alloca() : memref<i64>");
-    try expectContains(e.text, "arith.addi");
+    try expectContains(e.text, "call @cell_int_add(");
     try expectContains(e.text, "return");
 }
 

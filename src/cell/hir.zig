@@ -259,6 +259,13 @@ pub const Runtime = enum {
     int_div,
     /// `uint64_t cell_int_rem(uint64_t, uint64_t, uint32_t, bool)`.
     int_rem,
+    /// `uint64_t cell_int_add(uint64_t, uint64_t, uint32_t, bool)`.
+    int_add,
+    /// `uint64_t cell_int_sub(uint64_t, uint64_t, uint32_t, bool)`. Also the
+    /// checked negation, as `0 - x`.
+    int_sub,
+    /// `uint64_t cell_int_mul(uint64_t, uint64_t, uint32_t, bool)`.
+    int_mul,
 
     pub fn callee(self: Runtime) RuntimeCallee {
         return runtime_callees[@backingInt(self)];
@@ -325,12 +332,15 @@ pub const runtime_callees = [_]RuntimeCallee{
         .ret = .uint,
         .ret_ownership = .owned,
     },
-    checkedDivision("$rt.int_div", "cell_int_div"),
-    checkedDivision("$rt.int_rem", "cell_int_rem"),
+    checkedInteger("$rt.int_div", "cell_int_div"),
+    checkedInteger("$rt.int_rem", "cell_int_rem"),
+    checkedInteger("$rt.int_add", "cell_int_add"),
+    checkedInteger("$rt.int_sub", "cell_int_sub"),
+    checkedInteger("$rt.int_mul", "cell_int_mul"),
 };
 
 /// `(copy left: UInt, copy right: UInt, copy width: UInt32, copy is_signed: Bool) -> UInt`.
-fn checkedDivision(comptime name: []const u8, comptime symbol: []const u8) RuntimeCallee {
+fn checkedInteger(comptime name: []const u8, comptime symbol: []const u8) RuntimeCallee {
     return .{
         .name = name,
         .symbol = symbol,
@@ -345,13 +355,24 @@ fn checkedDivision(comptime name: []const u8, comptime symbol: []const u8) Runti
     };
 }
 
-/// Whether integer `/` or `%` must go through the runtime. Only a positive
-/// literal divisor rules out both a zero divisor and MIN / -1, so everything
-/// else is checked. Both IR emitters and the lowerer ask this one question.
-pub fn needsCheckedDivision(op: ast.BinaryOp, left: *const Expr, right: *const Expr) bool {
-    if (op != .div and op != .rem) return false;
-    if (integerBitWidth(left.ty) == null) return false;
-    return !(right.kind == .int_const and right.kind.int_const > 0);
+/// The runtime call integer arithmetic needs, or null when the native
+/// instruction cannot fail. Both IR emitters and the lowerer ask this one
+/// question. A positive literal divisor rules out a zero divisor and MIN / -1;
+/// two literals whose exact result fits rule out overflow. Everything else is
+/// checked, because overflow and those divisions are undefined in the backends.
+pub fn checkedArithmetic(op: ast.BinaryOp, left: *const Expr, right: *const Expr) ?Runtime {
+    const width = integerBitWidth(left.ty) orelse return null;
+    const right_const: ?ast.IntegerLiteral = if (right.kind == .int_const) right.kind.int_const else null;
+    const runtime: Runtime = switch (op) {
+        .div, .rem => return if (right_const != null and right_const.? > 0) null else if (op == .div) .int_div else .int_rem,
+        .add => .int_add,
+        .sub => .int_sub,
+        .mul => .int_mul,
+        else => return null,
+    };
+    if (left.kind == .int_const and right_const != null and
+        ast.literalResultFits(op, left.kind.int_const, right_const.?, width, !left.ty.isUnsigned())) return null;
+    return runtime;
 }
 
 pub fn integerBitWidth(ty: Ty) ?u7 {
@@ -1127,6 +1148,7 @@ const Lowerer = struct {
                         .{ f.name, c.symbol, switch (@as(Runtime, @fromBackingInt(@intCast(i)))) {
                             .bits_shl, .bits_shr => "a checked integer shift",
                             .int_div, .int_rem => "a checked integer division",
+                            .int_add, .int_sub, .int_mul => "checked integer arithmetic",
                             else => "a String conversion or an index",
                         } },
                     ));
@@ -2110,13 +2132,10 @@ const Lowerer = struct {
                             try self.cannotLower(e.span, "integer operands required for '%'");
                             return self.lit(e.span, types.t_unknown, .{ .unresolved_ref = "integer operator" });
                         }
-                        if (needsCheckedDivision(b.op, left, right)) {
-                            const runtime: Runtime = if (b.op == .div) .int_div else .int_rem;
-                            self.runtime_used[@backingInt(runtime)] = true;
-                        }
                     },
                     else => {},
                 }
+                if (checkedArithmetic(b.op, left, right)) |runtime| self.runtime_used[@backingInt(runtime)] = true;
                 const ty: Ty = switch (b.op) {
                     .eq, .ne, .lt, .le, .gt, .ge, .and_op, .or_op => types.t_bool,
                     // Arithmetic takes the left operand's type. The checker has
@@ -2135,6 +2154,7 @@ const Lowerer = struct {
                     try self.cannotLower(e.span, "integer operand required for bitwise complement");
                     return self.lit(e.span, types.t_unknown, .{ .unresolved_ref = "integer operator" });
                 }
+                if (u.op == .neg and integerBitWidth(operand.ty) != null) self.runtime_used[@backingInt(Runtime.int_sub)] = true;
                 const ty: Ty = switch (u.op) {
                     .not => types.t_bool,
                     // `&x` and `&mut x` do not change the type: ownership is

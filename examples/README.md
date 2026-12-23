@@ -449,6 +449,9 @@ EXPECT-OUTPUT declarations remain verbatim.
 counts and noninteger operands. Dynamic invalid counts are exercised by the
 compiler/runtime tests and abort before performing a shift.
 
+`integer_overflow.cell` checks integer results exactly at each limit, and
+`float_nan.cell` checks every comparison against NaN, on all three backends.
+
 `integer_division.cell` checks truncating `/` and dividend-signed `%` across
 signed, unsigned and narrow integers on all three backends.
 `rejected/division_by_zero.cell` and `rejected/remainder_float.cell` pin the

@@ -608,6 +608,13 @@ uint64_t cell_bits_shr(uint64_t value, uint64_t count, uint32_t width, bool is_s
 uint64_t cell_int_div(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
 uint64_t cell_int_rem(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
 
+/* Checked integer addition, subtraction and multiplication, over the same bit
+ * patterns and widths. A result width cannot represent panics. Negation is
+ * cell_int_sub(0, x), so MIN and every nonzero unsigned value panic. */
+uint64_t cell_int_add(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
+uint64_t cell_int_sub(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
+uint64_t cell_int_mul(uint64_t left, uint64_t right, uint32_t width, bool is_signed);
+
 
 /* ------------------------------------------------------------------------ */
 /* Bridge probes. ABI frozen: src/main.zig externs both.                     */

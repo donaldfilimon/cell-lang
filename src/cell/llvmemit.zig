@@ -1106,24 +1106,24 @@ const Emitter = struct {
         const right = try self.emitExpr(right_e);
         if (left.isVoid() or right.isVoid()) return Value.void_value;
         if (op == .shl or op == .shr) return self.emitCheckedShift(op, left_e, right_e, left, right);
-        if (hir.needsCheckedDivision(op, left_e, right_e)) return self.emitCheckedDivision(op, left_e, right_e, left, right);
+        if (hir.checkedArithmetic(op, left_e, right_e)) |runtime| return self.emitCheckedInteger(runtime, left_e.ty, right_e.span, left, right);
 
         const float = isFloatType(left.ty);
         const unsigned = left_e.ty.isUnsigned();
 
         const mnemonic: []const u8 = switch (op) {
-            .add => if (float) "fadd" else "add nsw",
-            .sub => if (float) "fsub" else "sub nsw",
-            .mul => if (float) "fmul" else "mul nsw",
+            .add => if (float) "fadd" else "add",
+            .sub => if (float) "fsub" else "sub",
+            .mul => if (float) "fmul" else "mul",
             .div => if (float) "fdiv" else if (unsigned) "udiv" else "sdiv",
             .rem => if (unsigned) "urem" else "srem",
             .bit_and => "and",
             .bit_or => "or",
             .bit_xor => "xor",
-            // Ordered comparisons: an operand that is NaN compares false,
-            // which is what a source-level `<` means.
+            // An operand that is NaN compares false, except under `!=`:
+            // NaN is unequal to everything, so that one is unordered.
             .eq => if (float) "fcmp oeq" else "icmp eq",
-            .ne => if (float) "fcmp one" else "icmp ne",
+            .ne => if (float) "fcmp une" else "icmp ne",
             .lt => if (float) "fcmp olt" else if (unsigned) "icmp ult" else "icmp slt",
             .le => if (float) "fcmp ole" else if (unsigned) "icmp ule" else "icmp sle",
             .gt => if (float) "fcmp ogt" else if (unsigned) "icmp ugt" else "icmp sgt",
@@ -1175,15 +1175,15 @@ const Emitter = struct {
 
     /// `sdiv`/`srem` by zero and MIN / -1 are undefined in LLVM IR, so the
     /// runtime divides and panics instead.
-    fn emitCheckedDivision(self: *Emitter, op: ast.BinaryOp, left_e: *const hir.Expr, right_e: *const hir.Expr, left: Value, right: Value) EmitError!Value {
-        if (!try self.fits(right_e.span, right.ty, left.ty, "an integer divisor")) return Value.void_value;
-        const width = hir.integerBitWidth(left_e.ty).?;
-        const signed = !left_e.ty.isUnsigned();
-        const dividend = try self.widenShiftInteger(left, signed);
-        const divisor = try self.widenShiftInteger(right, signed);
+    fn emitCheckedInteger(self: *Emitter, runtime: hir.Runtime, ty: hir.Ty, right_span: ast.Span, left: Value, right: Value) EmitError!Value {
+        if (!try self.fits(right_span, right.ty, left.ty, "an integer operand")) return Value.void_value;
+        const width = hir.integerBitWidth(ty).?;
+        const signed = !ty.isUnsigned();
+        const lhs = try self.widenShiftInteger(left, signed);
+        const rhs = try self.widenShiftInteger(right, signed);
         const wide = try self.nextTemp();
         try self.out.print("  {s} = call i64 @{s}(i64 {s}, i64 {s}, i32 {d}, i1 zeroext {s})\n", .{
-            wide, if (op == .div) "cell_int_div" else "cell_int_rem", dividend, divisor, width, if (signed) "true" else "false",
+            wide, runtime.callee().symbol, lhs, rhs, width, if (signed) "true" else "false",
         });
         if (width == 64) return .{ .text = wide, .ty = left.ty };
         const narrowed = try self.nextTemp();
@@ -1239,14 +1239,13 @@ const Emitter = struct {
 
         const operand = try self.emitExpr(operand_e);
         if (operand.isVoid()) return operand;
+        if (op == .neg and !isFloatType(operand.ty)) {
+            return self.emitCheckedInteger(.int_sub, operand_e.ty, operand_e.span, .{ .text = "0", .ty = operand.ty }, operand);
+        }
         const tmp = try self.nextTemp();
         switch (op) {
             .neg => {
-                if (isFloatType(operand.ty)) {
-                    try self.out.print("  {s} = fneg {s} {s}\n", .{ tmp, operand.ty, operand.text });
-                } else {
-                    try self.out.print("  {s} = sub nsw {s} 0, {s}\n", .{ tmp, operand.ty, operand.text });
-                }
+                try self.out.print("  {s} = fneg {s} {s}\n", .{ tmp, operand.ty, operand.text });
                 return .{ .text = tmp, .ty = operand.ty };
             },
             .not => {
@@ -2168,7 +2167,7 @@ test "a function lowers to a define with alloca slots for its parameters" {
     try expectContains(e.text, "define i64 @cell_add(i64 %arg0, i64 %arg1)");
     try expectContains(e.text, "%slot0 = alloca i64");
     try expectContains(e.text, "store i64 %arg0, ptr %slot0");
-    try expectContains(e.text, "add nsw i64");
+    try expectContains(e.text, "@cell_int_add(i64");
 }
 
 test "a struct local allocas the struct type, not a machine word" {
@@ -2266,7 +2265,8 @@ test "only a positive literal divisor divides natively, with its signedness" {
     defer literal.deinit();
     try expectContains(literal.text, "sdiv i64");
     try expectContains(literal.text, "srem i64");
-    try std.testing.expect(std.mem.indexOf(u8, literal.text, "cell_int_") == null);
+    try std.testing.expect(std.mem.indexOf(u8, literal.text, "cell_int_div") == null);
+    try std.testing.expect(std.mem.indexOf(u8, literal.text, "cell_int_rem") == null);
 
     var negative = try emitSource("pub fn s(copy a: Int) -> Int { return a / -1 }");
     defer negative.deinit();

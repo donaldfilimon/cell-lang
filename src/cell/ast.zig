@@ -75,6 +75,23 @@ pub const Ctor = enum { some, none, ok, err };
 /// independent of the width and signedness of the emitted integer.
 pub const IntegerLiteral = i65;
 
+/// Whether `left op right` over two literals is exactly representable at
+/// `width` bits. Only `+`, `-` and `*`; every backend asks this one question.
+pub fn literalResultFits(op: BinaryOp, left: IntegerLiteral, right: IntegerLiteral, width: u7, signed: bool) bool {
+    const a: i256 = left;
+    const b: i256 = right;
+    const exact = switch (op) {
+        .add => a + b,
+        .sub => a - b,
+        .mul => a * b,
+        else => unreachable,
+    };
+    const one: i256 = 1;
+    const min: i256 = if (signed) -(one << (width - 1)) else 0;
+    const max: i256 = (one << (if (signed) width - 1 else width)) - 1;
+    return exact >= min and exact <= max;
+}
+
 pub const Expr = struct {
     kind: Kind,
     span: Span,

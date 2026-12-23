@@ -1308,6 +1308,10 @@ applied to Bool and Int`, which is the specified outcome delivered by a type
 rule rather than a parser special case (see 0.5 and
 `examples/rejected/chained_comparison.cell`).
 
+A float comparison with a NaN operand is false, except `!=`, which is true:
+NaN is unequal to everything, itself included. All three backends agree since
+2026-12-23 (`examples/float_nan.cell`); before, LLVM and MLIR answered false.
+
 Codegen writes fully parenthesized C for every binary expression, so C's own
 precedence never changes the meaning of an emitted expression.
 
@@ -1346,6 +1350,18 @@ positive literal divisor can do neither, so it lowers to the native
 instruction; every other divisor goes through `cell_int_div` or
 `cell_int_rem`. Float `/` keeps IEEE 754 behavior and does not panic.
 `examples/integer_division.cell` checks these results on C, LLVM, and MLIR.
+
+Integer `+`, `-`, `*` and unary `-` are checked at the operand's own width. A
+result that type cannot represent panics with `integer addition`,
+`integer subtraction` or `integer multiplication: result out of range`, on
+every backend and at every optimization level. Negation is `0 - x`, so negating
+a signed minimum or any nonzero unsigned value panics. Operands are evaluated
+once, left before right. Arithmetic on two literals whose exact result fits
+lowers natively; everything else calls `cell_int_add`, `cell_int_sub` or
+`cell_int_mul`. Before 2026-12-23 overflow was undefined in the emitted C and
+LLVM IR, and MLIR wrapped. `examples/integer_overflow.cell` checks results at
+the limits; the gate's `overflow aborts` cases check one step past them.
+Wrapping and saturating forms do not exist yet. Float arithmetic is unchecked.
 
 ### 5.2 Not in the grammar
 
@@ -1436,7 +1452,7 @@ places and produce different C, so there is no single coherent meaning to pick.
 **Status: `-`, `!`, and integer `~` implemented. Reference operators parsed, then collapsed.**
 
 ```cell
--x            // negation
+-x            // negation; integers panic on overflow, see 5.1
 !x            // logical not
 ~x            // fixed-width integer complement
 &x            // shared borrow
