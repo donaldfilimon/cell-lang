@@ -27,8 +27,9 @@ signatures, rule lists, cli build/run, prelude signatures, cli test, grok bots.
 
 ## Build and focused tests
 
-Zig master, pinned by `.minimum_zig_version` in `build.zig.zon`. When a std API
-surprises you, read `zig env`'s `.std_dir`.
+Zig master, pinned by `.minimum_zig_version` in `build.zig.zon` (the gate
+refuses any other `zig version`). When a std API surprises you, read `zig env`'s
+`.std_dir`.
 
 **Always pass `-Dswift=false`.** The default builds the Swift bridge, which
 hardcodes `/Applications/Xcode-beta.app` paths. C++ stays on unless you pass
@@ -47,10 +48,10 @@ zig test src/cell/borrowck.zig --test-filter "R5"
 ```
 
 - `zig build test` does not accept `--test-filter`; run `zig test` on the file.
-- **A filter that matches nothing still exits 0** and prints `All 1 tests
-  passed.`, because the unnamed `refAllDecls` test in `src/root.zig` always
-  runs. Confirm the named test appears in the output. Counts from
-  `src/root.zig` are one high.
+- **A filter that matches nothing still exits 0** and prints only the unnamed
+  tests as passed (`src/root.zig`'s `refAllDecls` block and `typecheck.zig`'s
+  imports block), currently `All 2 tests passed.`. Confirm the named test
+  appears in the output; counts include those unnamed blocks.
 - `src/main.zig` cannot be tested directly (`no module named 'cell'`); its
   tests run only under `zig build test`.
 - Add tests with the code you change and cite the count.
@@ -58,7 +59,8 @@ zig test src/cell/borrowck.zig --test-filter "R5"
 After lexer, parser, typecheck, borrowck or codegen changes, run the gate. The
 corpus contracts (`examples/README.md`): `examples/*.cell` pass `cell check`;
 `examples/future/` fail it; `examples/rejected/` match their `// EXPECT:` line;
-`examples/pairing/` is the stem-pairing contract. The gate only sees shapes the
+`examples/pairing/` is the stem-pairing contract; `examples/signatures/` and
+`examples/modules/` are checked too. The gate only sees shapes the
 corpus carries, so a fix for a silent miscompile needs an example too.
 `examples/leaks/` counts are pinned constants in `tools/check.sh`; never loosen
 one.
@@ -74,7 +76,8 @@ with its own `diag.Bag` -> emit.
 - `borrowck.zig` and `codegen.zig` are roots over `src/cell/borrowck/` and
   `src/cell/codegen/`, whose `tests_*.zig` are pulled in by a `comptime` block
   in the root. The enforced-rule list is read from `borrowck.zig`'s `//!`
-  header, so keep it there.
+  header, so keep it there; gate stage 11 then requires `README.md`,
+  `AGENTS.md`, `CLAUDE.md` and `docs/SPEC.md` to mention every rule it names.
 - `runtime/cell_rt.h` is the ABI contract: change it and the emitters together.
   The four `extern fn`s in `src/main.zig` pin runtime signatures that the C
   compiler cannot check. `cell build` and `cell run` use the runtime embedded
@@ -131,7 +134,9 @@ ASan.
 - Plain `cc` compiles `.ll` (`zig cc -x ir` fails). Never emit a
   `target triple` in IR.
 - MLIR must use the `cf` dialect, not `scf`: an early `return` inside `scf.if`
-  is rejected obscurely. The lowering pipeline is in `tools/check.sh`.
+  is rejected obscurely. `mlirmit.zig` writes its own `// lower with:
+  mlir-opt ...` line into every emitted module and `tools/check.sh` reads the
+  pipeline back from the file; never hardcode a second copy in the script.
 
 ## Conventions
 
