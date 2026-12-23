@@ -1364,7 +1364,7 @@ pub const Checker = struct {
     /// Same lowering as `resolveType`, without a diagnostic. Field types are
     /// already walked in `collectItems`; a use of the field only needs the
     /// semantic type.
-    fn resolveTypeQuiet(self: *Checker, te: *const ast.TypeExpr) CheckError!Type {
+    pub fn resolveTypeQuiet(self: *Checker, te: *const ast.TypeExpr) CheckError!Type {
         return self.resolveTypeInner(te, ast.Span.none, false);
     }
 

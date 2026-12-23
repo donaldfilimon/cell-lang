@@ -927,10 +927,12 @@ const Emitter = struct {
                 .ty = "i1",
             },
             .float_const => |v| return .{
-                // LLVM accepts a decimal float literal for `double`. Printing
-                // enough digits to round-trip matters: a truncated literal is a
-                // silently different program.
-                .text = try std.fmt.allocPrint(self.arena, "{d:.17}", .{v}),
+                // LLVM spells a `float` constant with the bits of the same
+                // value as a `double`, so one form serves both types.
+                .text = if (hir.decimalFloat(self.arena, v)) |text|
+                    text
+                else
+                    try std.fmt.allocPrint(self.arena, "0x{X:0>16}", .{@as(u64, @bitCast(v))}),
                 .ty = self.llType(e.ty) orelse "double",
             },
             .string_const => |bytes| {

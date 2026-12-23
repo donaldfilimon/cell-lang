@@ -451,6 +451,7 @@ compiler/runtime tests and abort before performing a shift.
 
 `integer_overflow.cell` checks integer results exactly at each limit, and
 `float_nan.cell` checks every comparison against NaN, on all three backends.
+`float_literals.cell` checks that extreme float literals keep their value.
 
 `integer_division.cell` checks truncating `/` and dividend-signed `%` across
 signed, unsigned and narrow integers on all three backends.

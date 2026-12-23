@@ -375,6 +375,16 @@ pub fn checkedArithmetic(op: ast.BinaryOp, left: *const Expr, right: *const Expr
     return runtime;
 }
 
+/// `v` in fixed decimal when that text reads back as exactly `v`, else null.
+/// Seventeen places hold everyday literals and no more: 1e-20 printed as 0,
+/// a silently different program, so the emitters spell the rest as bits.
+pub fn decimalFloat(arena: std.mem.Allocator, v: f64) ?[]const u8 {
+    if (!std.math.isFinite(v)) return null;
+    const text = std.fmt.allocPrint(arena, "{d:.17}", .{v}) catch return null;
+    const back = std.fmt.parseFloat(f64, text) catch return null;
+    return if (@as(u64, @bitCast(back)) == @as(u64, @bitCast(v))) text else null;
+}
+
 pub fn integerBitWidth(ty: Ty) ?u7 {
     return switch (ty) {
         .int, .uint => 64,

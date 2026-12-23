@@ -20,6 +20,7 @@ pub const llvmemit = @import("cell/llvmemit.zig");
 pub const mlirmit = @import("cell/mlirmit.zig");
 pub const symbols = @import("cell/symbols.zig");
 pub const program = @import("cell/program.zig");
+pub const semantic = @import("cell/semantic.zig");
 
 pub const load = load_file.load;
 pub const Loaded = load_file.Loaded;
@@ -54,6 +55,18 @@ pub fn check(
     source: ?[]const u8,
     writer: *Io.Writer,
 ) !void {
+    var snapshot = try analyze(allocator, module, source, writer);
+    snapshot.deinit();
+}
+
+/// `check`, keeping what the checkers worked out. The caller owns the result,
+/// which stays valid after `module` and `source` are gone.
+pub fn analyze(
+    allocator: std.mem.Allocator,
+    module: *ast.Module,
+    source: ?[]const u8,
+    writer: *Io.Writer,
+) !semantic.Snapshot {
     var tc = typecheck.Checker.init(allocator);
     defer tc.deinit();
     tc.diagnostics.source = source;
@@ -66,12 +79,27 @@ pub fn check(
     try tc.diagnostics.printAll(writer);
     try bc.diagnostics.printAll(writer);
     if (tc.diagnostics.hasErrors() or bc.diagnostics.hasErrors()) return error.TypeError;
+
+    var builder: semantic.Builder = .init(allocator);
+    errdefer builder.deinit();
+    try builder.addUnit(module, source, &tc, &bc);
+    return builder.finish();
 }
 
 /// Check dependencies in graph order with per-unit diagnostics and direct
 /// export contexts. Imported declarations are registered in borrowck tables,
 /// never traversed as if they belonged to the importing source file.
 pub fn checkGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Writer) !void {
+    var snapshot = try analyzeGraph(allocator, graph, writer);
+    snapshot.deinit();
+}
+
+/// `checkGraph`, keeping what the checkers worked out for every unit. Unit
+/// numbers in the result are indexes into `graph.units`. The caller owns it,
+/// and it stays valid after the graph is gone.
+pub fn analyzeGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Writer) !semantic.Snapshot {
+    var builder: semantic.Builder = .init(allocator);
+    errdefer builder.deinit();
     const contexts = try allocator.alloc(typecheck.Checker, graph.units.len);
     defer allocator.free(contexts);
     var initialized: usize = 0;
@@ -141,8 +169,10 @@ pub fn checkGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Write
         try context.diagnostics.printAll(writer);
         try bc.diagnostics.printAll(writer);
         failed = failed or context.diagnostics.hasErrors() or bc.hasErrors();
+        if (!failed) try builder.addUnit(&unit.module, unit.source, context, &bc);
     }
     if (failed) return error.TypeError;
+    return builder.finish();
 }
 
 /// The code generators this compiler ships.
@@ -2486,6 +2516,85 @@ test "graph checking retains canonical nominal identity through direct import al
     var composed = try program.compose(allocator, &graph, &table, &diagnostics.writer);
     try check(allocator, &composed, entry_source, &diagnostics.writer);
     try std.testing.expectEqual(@as(usize, 0), diagnostics.written().len);
+}
+
+test "a snapshot answers after its graph, sources and checkers are freed" {
+    var snapshot = blk: {
+        // Everything the snapshot was built from dies with this arena, and the
+        // testing allocator overwrites it.
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const allocator = arena.allocator();
+        const dependency_source = try allocator.dupe(u8, "pub struct Point { copy x: Int } pub enum Color { Red = 4, Blue } pub fn same(copy p: Int) -> Int { return p }");
+        const entry_source = try allocator.dupe(u8,
+            \\use geo use alias
+            \\pub struct Point { copy y: Int8 }
+            \\pub fn paint(copy a: geo.Color, copy b: alias.Color) -> [Int] { return [1] }
+            \\pub fn local(shared p: Point, shared q: geo.Point) -> [Int] { return [2] }
+            \\pub fn take(owned s: String);
+            \\pub fn main() { let owned gone: String = "a" let copy kept = 1 take(gone) }
+        );
+        var imports = [_]load_file.Import{
+            .{ .name = "geo", .unit = 0, .span = .none },
+            .{ .name = "alias", .unit = 0, .span = .none },
+        };
+        var units = [_]load_file.Unit{
+            .{ .name = "geo", .path = "geo.cell", .identity = "canonical/geo.cell", .source = dependency_source, .module = try compile(allocator, dependency_source, "geo.cell"), .imports = &.{}, .is_entry = false },
+            .{ .name = "entry", .path = "entry.cell", .identity = "canonical/entry.cell", .source = entry_source, .module = try compile(allocator, entry_source, "entry.cell"), .imports = &imports, .is_entry = true },
+        };
+        var graph: Graph = .{ .units = &units };
+        var diagnostics: Io.Writer.Allocating = .init(allocator);
+        break :blk try analyzeGraph(std.testing.allocator, &graph, &diagnostics.writer);
+    };
+    defer snapshot.deinit();
+
+    try std.testing.expectEqual(@as(usize, 2), snapshot.units.len);
+    try std.testing.expectEqualStrings("geo", snapshot.units[0].name.?);
+    try std.testing.expect(snapshot.units[1].name == null);
+    try std.testing.expectEqualStrings("entry.cell", snapshot.units[1].path);
+
+    // One declaration through two aliases; two declarations with one name.
+    const paint = snapshot.decl(snapshot.findDecl(1, "paint").?).kind.function;
+    try std.testing.expectEqual(paint.params[0].ty, paint.params[1].ty);
+    const color = snapshot.typeInfo(paint.params[0].ty).nominal;
+    try std.testing.expectEqual(snapshot.findDecl(0, "Color").?, color);
+    try std.testing.expectEqual(@as(i64, 5), snapshot.decl(color).kind.enumeration[1].value);
+    const local = snapshot.decl(snapshot.findDecl(1, "local").?).kind.function;
+    try std.testing.expect(local.params[0].ty != local.params[1].ty);
+    try std.testing.expectEqual(ast.Ownership.shared, local.params[0].ownership);
+    try std.testing.expectEqual(paint.ret, local.ret);
+
+    // Spans index the retained source.
+    try std.testing.expect(std.mem.indexOf(u8, snapshot.declText(snapshot.findDecl(1, "Point").?).?, "Int8") != null);
+    try std.testing.expect(!snapshot.decl(snapshot.findDecl(1, "take").?).kind.function.has_body);
+
+    var moved: usize = 0;
+    for (snapshot.units[1].bindings) |b| {
+        if (std.mem.eql(u8, b.name, "gone")) {
+            try std.testing.expect(b.moved and b.wholly_moved);
+            moved += 1;
+        }
+        if (std.mem.eql(u8, b.name, "kept")) try std.testing.expect(!b.moved);
+    }
+    try std.testing.expectEqual(@as(usize, 1), moved);
+}
+
+test "a snapshot keeps each declaration of a paired module with its own file" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "geo.cell", .data = "pub struct Point { copy x: Int }\npub fn name() -> arc String\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "geo.body", .data = "fn helper() -> Int { return 1 }\npub fn name() -> arc String { let arc s: String = \"a\" return s }\n" });
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var diagnostics: Io.Writer.Allocating = .init(arena.allocator());
+    var graph = try loadGraph(arena.allocator(), io, tmp.dir, "geo.cell", .{}, &diagnostics.writer);
+    var snapshot = try analyzeGraph(std.testing.allocator, &graph, &diagnostics.writer);
+    defer snapshot.deinit();
+    const text = snapshot.declText(snapshot.findDecl(0, "Point").?).?;
+    try std.testing.expect(std.mem.startsWith(u8, text, "pub struct Point"));
+    try std.testing.expect(std.mem.startsWith(u8, snapshot.declText(snapshot.findDecl(0, "helper").?).?, "fn helper"));
+    try std.testing.expectEqual(ast.Ownership.arc, snapshot.decl(snapshot.findDecl(0, "name").?).kind.function.ret_ownership);
 }
 
 test "graph checking applies owning field rules through a canonical import alias" {

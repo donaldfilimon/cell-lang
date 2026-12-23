@@ -908,8 +908,14 @@ pub fn emitListLit(
 /// A float literal always carries a decimal point, so the emitted C is a
 /// double constant rather than an int that happens to convert.
 pub fn emitFloat(self: *Generator, v: f64) EmitError!void {
+    // C has no literal for these; a compile-time result can be one.
+    if (std.math.isNan(v)) return self.writer.writeAll("__builtin_nan(\"\")");
+    if (std.math.isInf(v)) return self.writer.writeAll(if (v < 0) "(-__builtin_inf())" else "__builtin_inf()");
+    // Shortest digits that read back as `v`. A value too long for plain
+    // decimal takes an exponent; this once fell back to "0", so 1e70 was 0.
     var buf: [64]u8 = undefined;
-    const text = std.fmt.bufPrint(&buf, "{d}", .{v}) catch "0";
+    const text = std.fmt.bufPrint(&buf, "{d}", .{v}) catch
+        std.fmt.bufPrint(&buf, "{e}", .{v}) catch unreachable;
     try self.writer.writeAll(text);
     for (text) |ch| {
         if (ch == '.' or ch == 'e' or ch == 'E' or ch == 'n' or ch == 'i') return;

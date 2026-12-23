@@ -904,7 +904,14 @@ const Emitter = struct {
             .float_const => |v| {
                 const t = self.mlirType(e.ty) orelse "f64";
                 const s = try self.nextSsa();
-                try self.line("{s} = arith.constant {d:.17} : {s}", .{ s, v, t });
+                if (hir.decimalFloat(self.arena, v)) |text| {
+                    try self.line("{s} = arith.constant {s} : {s}", .{ s, text, t });
+                } else if (std.mem.eql(u8, t, "f32")) {
+                    // MLIR wants the bits at the constant's own width.
+                    try self.line("{s} = arith.constant 0x{X:0>8} : f32", .{ s, @as(u32, @bitCast(@as(f32, @floatCast(v)))) });
+                } else {
+                    try self.line("{s} = arith.constant 0x{X:0>16} : {s}", .{ s, @as(u64, @bitCast(v)), t });
+                }
                 return .{ .text = s, .ty = t };
             },
             .enum_const => |ec| {
