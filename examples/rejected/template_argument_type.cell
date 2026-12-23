@@ -1,0 +1,8 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: argument 2 has type Bool, expected Int
+// Later parameters have the type the first argument gave them.
+pub fn print_int(copy value: Int);
+
+fn id(comptime copy T: Type, copy a: T) -> T { return a }
+
+fn main() { print_int(id(Int, true)) }

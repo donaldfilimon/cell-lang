@@ -465,6 +465,14 @@ and functions of an imported module that way and prints `123`. The
 and call limits. `rejected/pattern_type.cell` pins a literal pattern whose type
 differs from the value it is compared with.
 
+`comptime_params.cell` calls functions with `comptime` parameters: types,
+integers and enums as arguments, branches chosen by type, recursion that ends in
+a branch not taken, and owned strings passed through. `modules/templates.cell`
+does so across modules, with types the other module never imports. The
+`rejected/template_*.cell` files pin one refusal each. `declaration_order.cell`
+uses types above their declarations, which LLVM and MLIR refused until
+2026-12-23.
+
 `integer_division.cell` checks truncating `/` and dividend-signed `%` across
 signed, unsigned and narrow integers on all three backends.
 `rejected/division_by_zero.cell` and `rejected/remainder_float.cell` pin the

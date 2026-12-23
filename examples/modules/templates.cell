@@ -1,0 +1,19 @@
+// EXPECT-OUTPUT-ESCAPED: 9\n3\n1\n18\n1\n0\n2\n10
+// `generics` makes instances for types it never imports.
+use generics
+pub fn print_int(copy value: Int);
+struct Mine { z: Int }
+enum Hue { Red = 3, Blue }
+fn main() {
+    let m = generics.wrap(Mine, Mine { z: 9 })
+    print_int(m.z)
+    let p = generics.wrap(generics.Pair, generics.Pair { a: 1, b: 2 })
+    print_int(p.a + p.b)
+    let h = generics.wrap(Hue, Hue.Blue)
+    print_int(if h == Hue.Blue { 1 } else { 0 })
+    print_int(generics.scale(3, 2))
+    print_int(if generics.same(Mine, Mine) { 1 } else { 0 })
+    print_int(if generics.same(Mine, generics.Pair) { 1 } else { 0 })
+    print_int(generics.kind(generics.Kind.Two))
+    print_int(comptime generics.scale(2, 1))
+}

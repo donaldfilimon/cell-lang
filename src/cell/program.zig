@@ -104,7 +104,7 @@ fn referencedStatements(allocator: std.mem.Allocator, names: *std.hash_map.Strin
 fn referencedExpression(allocator: std.mem.Allocator, names: *std.hash_map.String(void), expression: ast.Expr) anyerror!void {
     switch (expression.kind) {
         .ident => |name| try names.put(allocator, name, {}),
-        .int, .float, .string, .bool, .constant => {},
+        .int, .float, .string, .bool, .constant, .type_value => {},
         .call => |call| {
             try referencedExpression(allocator, names, call.callee.*);
             for (call.args) |arg| try referencedExpression(allocator, names, arg);
@@ -232,6 +232,8 @@ const Cloner = struct {
     }
 
     fn typeName(self: *Cloner, name: []const u8) ![]const u8 {
+        // An instance names a type its own module does not import.
+        if (name[0] == ast.foreign_mark) return self.canonicalName(name[1..]);
         if (types.fromPrimitiveName(name) != null) return name;
         const entry = if (std.mem.indexOfScalar(u8, name, '.')) |dot| blk: {
             const imported = self.qualifier(name[0..dot]) orelse {
@@ -252,7 +254,10 @@ const Cloner = struct {
 
     /// A constant names its enum canonically, whatever this unit imports.
     fn constantType(self: *Cloner, name: []const u8) ![]const u8 {
-        if (types.fromPrimitiveName(name) != null) return name;
+        return if (types.fromPrimitiveName(name) != null) name else self.canonicalName(name);
+    }
+
+    fn canonicalName(self: *Cloner, name: []const u8) ![]const u8 {
         const dot = std.mem.indexOfScalar(u8, name, '.');
         for (self.graph.units, 0..) |unit, index| {
             const matches = if (dot) |at| !unit.is_entry and std.mem.eql(u8, unit.name, name[0..at]) else unit.is_entry;
@@ -354,6 +359,7 @@ const Cloner = struct {
             .call => |c| .{ .call = .{ .callee = try self.exprPtr(c.callee.*), .args = try self.exprs(c.args) } },
             .binary => |b| .{ .binary = .{ .op = b.op, .left = try self.exprPtr(b.left.*), .right = try self.exprPtr(b.right.*) } },
             .unary => |u| .{ .unary = .{ .op = u.op, .operand = try self.exprPtr(u.operand.*) } },
+            .type_value => |t| .{ .type_value = try self.ty(t) },
             .comptime_expr => |c| .{ .comptime_expr = .{ .value = try self.exprPtr(c.value.*), .slot = c.slot } },
             .constant => |c| .{ .constant = .{ .type_name = try self.constantType(c.type_name), .value = c.value } },
             .annotated => |a| .{ .annotated = .{ .ownership = a.ownership, .value = try self.exprPtr(a.value.*) } },

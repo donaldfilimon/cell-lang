@@ -1,0 +1,12 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: use of 'a' after it was moved
+// Ownership is checked in each instance; with Int this would be fine.
+pub fn print_int(copy value: Int);
+
+fn twice(comptime copy T: Type, owned a: T) -> Int {
+    let owned b = a
+    let owned c = a
+    return 1
+}
+
+fn main() { print_int(twice(String, "hello")) }

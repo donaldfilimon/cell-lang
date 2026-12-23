@@ -59,7 +59,7 @@ pub const BorrowSource = union(enum) {
 pub fn borrowSource(self: *Checker, e: *const ast.Expr) Error!BorrowSource {
     return switch (e.kind) {
         // A literal is a fresh value with no referent behind it.
-        .int, .float, .string, .bool, .constant, .comptime_expr => .not_borrow,
+        .int, .float, .string, .bool, .constant, .comptime_expr, .type_value => .not_borrow,
         // A struct or list literal constructs a fresh aggregate. Whether
         // one of its FIELDS holds a borrow is R8's question about escaping
         // borrows, not this one: the aggregate itself is a value.

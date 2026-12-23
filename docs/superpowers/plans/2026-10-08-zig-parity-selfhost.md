@@ -127,7 +127,7 @@ Each step ends with a clean `tools/check.sh` and a commit on `main`.
 3. [x] `src/cell/semantic.zig` retains checked types, declarations and facts.
 4. [x] Scalar evaluator: `comptime expr`, `comptime { }` and module `const`.
 5. [x] Limits, refused effects and forcing-site diagnostics.
-6. [ ] `comptime` parameters, `Type` and per-instance specialization.
+6. [x] `comptime` parameters, `Type` and per-instance specialization.
 7. [ ] Aggregates, frozen recipes and `meta.instantiate`.
 
 The design's P01-P11 contracts follow in a separate plan.

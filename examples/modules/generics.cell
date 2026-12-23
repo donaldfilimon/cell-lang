@@ -1,0 +1,8 @@
+pub struct Pair { a: Int, b: Int }
+pub enum Kind { One, Two }
+pub const K = 4
+fn hidden(copy x: Int) -> Int { return x + K }
+pub fn wrap(comptime copy T: Type, copy v: T) -> T { return v }
+pub fn scale(comptime copy n: Int, copy v: Int) -> Int { return hidden(v) * n }
+pub fn same(comptime copy A: Type, comptime copy B: Type) -> Bool { return A == B }
+pub fn kind(comptime copy k: Kind) -> Int { return match k { Kind.One => 1, Kind.Two => 2 } }

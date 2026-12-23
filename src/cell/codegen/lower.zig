@@ -198,7 +198,7 @@ pub fn inferExpr(self: *Generator, e: *const ast.Expr) Alloc!CType {
         .bool => return CType.boolean,
         .string => return CType.str,
         .constant => |c| return try self.namedType(c.type_name),
-        .comptime_expr => return CType.unknown,
+        .comptime_expr, .type_value => return CType.unknown,
         .binary => |b| switch (b.op) {
             .eq, .ne, .lt, .le, .gt, .ge, .and_op, .or_op => return CType.boolean,
             .bit_and, .bit_or, .bit_xor => {

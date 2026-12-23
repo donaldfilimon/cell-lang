@@ -145,6 +145,9 @@ pub const Expr = struct {
         comptime_expr: struct { value: *Expr, slot: ?[]const u8 = null },
         /// A finished compile-time value. Never parsed.
         constant: Constant,
+        /// A type passed as a compile-time argument. Never parsed; gone once
+        /// the module is folded.
+        type_value: TypeExpr,
     };
 };
 
@@ -268,6 +271,10 @@ pub fn rootName(expr: *const Expr) ?[]const u8 {
     };
 }
 
+/// Starts a type name that is canonical (`unit.Name`, or `Name` in the entry
+/// module) and not looked up through imports. No source name can contain it.
+pub const foreign_mark = '$';
+
 pub const Linkage = enum { external, internal };
 
 pub const FnDef = struct {
@@ -279,6 +286,15 @@ pub const FnDef = struct {
     return_type: ?TypeExpr,
     body: ?[]Stmt,
     is_public: bool,
+    /// Set on a copy of a function made for one list of compile-time arguments.
+    instance: ?Instance = null,
+};
+
+pub const Instance = struct {
+    /// How a reader would write it: `max(Int, 3)`.
+    label: []const u8,
+    /// The first call that asked for it.
+    call: Span,
 };
 
 /// `const NAME: T = value` at module scope. Folding replaces `value` with its
@@ -295,6 +311,8 @@ pub const Param = struct {
     name: []const u8,
     ownership: Ownership,
     ty: TypeExpr,
+    /// Needs a compile-time argument and has no runtime form; see `generic.zig`.
+    is_comptime: bool = false,
 };
 
 pub const StructDef = struct {

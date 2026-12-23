@@ -1,0 +1,8 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: 'Type' exists only at compile time
+// A type cannot be passed at run time.
+pub fn print_int(copy value: Int);
+
+fn id(copy T: Type) -> Int { return 1 }
+
+fn main() { print_int(1) }

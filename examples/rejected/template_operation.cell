@@ -1,0 +1,13 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: operator '+' requires numeric operands, found P and P
+// The body is checked with the type it was called with.
+pub fn print_int(copy value: Int);
+
+struct P { x: Int }
+
+fn add(comptime copy T: Type, copy a: T, copy b: T) -> T { return a + b }
+
+fn main() {
+    let p = add(P, P { x: 1 }, P { x: 2 })
+    print_int(p.x)
+}

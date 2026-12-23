@@ -114,6 +114,7 @@ pub const Parser = struct {
         errdefer params.deinit(self.allocator);
         if (!self.check(.r_paren)) {
             while (true) {
+                const is_comptime = self.match(.kw_comptime);
                 const ownership = self.parseOwnership() orelse .owned;
                 const pname = try self.expectIdent();
                 try self.expect(.colon);
@@ -122,6 +123,7 @@ pub const Parser = struct {
                     .name = pname,
                     .ownership = ownership,
                     .ty = ty,
+                    .is_comptime = is_comptime,
                 });
                 if (!self.match(.comma)) break;
             }

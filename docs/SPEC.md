@@ -1631,6 +1631,46 @@ raised, from inside the request, with `use std.meta` and
 `meta.set_eval_branch_quota(n)`. Functions in `std.meta` exist only at compile
 time.
 
+### 6.13 Compile-time parameters
+
+**Status: implemented for `Type`, integers, floats, `Bool` and payload-free
+enums.**
+
+```cell
+fn identity(comptime copy T: Type, owned value: T) -> T { return value }
+
+fn power(comptime copy n: Int, copy base: Int) -> Int {
+    if n == 0 { return 1 }
+    return base * power(n - 1, base)
+}
+
+let copy a = identity(Int, 42)
+let copy b = power(3, a)
+```
+
+A parameter marked `comptime` takes its argument while compiling and does not
+exist at run time. Later parameters and the return type may name an earlier
+`Type` parameter. Arguments are always written; nothing is inferred.
+
+- The argument for a `Type` parameter is a type name, `module.Name` or `[T]`.
+  Any other `comptime` argument is evaluated as if `comptime` stood before it,
+  so a run-time value is refused.
+- Each distinct list of arguments gives one instance: an ordinary function that
+  is type-checked, borrow-checked and compiled by itself. An error in one is
+  reported in the function, with a note at the call that first needed it. A
+  function nobody calls has only its parameter names checked.
+- Inside an instance `==` and `!=` compare types. An `if` or `match` whose
+  condition uses only literals, constants, `comptime` parameters, operators and
+  `comptime` expressions keeps just the branch it selects. The others are not
+  checked, so they may use operations the type does not have, and recursion may
+  end there.
+- One instance may lead to 256 more in a chain, and checking one module may
+  make 10,000.
+- Such a function can only be called: it is not a value, `main` cannot be one,
+  and it needs a body. In a `.cell`/`.body` pair both halves must mark the same
+  parameters `comptime`; their names may differ.
+- `Type` is not a run-time type and cannot be returned.
+
 ---
 
 ## 7. Statements
@@ -1908,7 +1948,7 @@ rule. Every item carries a span, which `cell dump` prints.
 ```
 fn_item = ["pub"] "fn" ident "(" [params] ")" ["->" type] (block | ";")
 params  = param ("," param)*
-param   = [ownership] ident ":" type
+param   = ["comptime"] [ownership] ident ":" type
 ```
 
 ```cell
@@ -2532,6 +2572,7 @@ point and separates checking, backend lowering, cleanup and release evidence.
 | Block expression typing (tail expression is the value; `if` branches must agree) | implemented 2026-09-15 |
 | Indexing `a[i]` | implemented for `String` and `[Byte]` as `Byte?`, and for `[Int]`/`[Int32]`/`[Float]`/`[Bool]` as the element's optional (C, 2026-09-17; LLVM and MLIR since 2026-09-22, IR step (b), calling the same runtime readers); `[String]`, an `arc` base and indexed assignment refused |
 | `comptime expr` and `comptime { }` | implemented for scalars and payload-free enums (6.12) |
+| `comptime` parameters and `Type` | implemented; no argument inference (6.13) |
 
 ### Statements
 
@@ -2648,7 +2689,7 @@ item       = [ "pub" ] ( fn_item | struct_item | enum_item | const_item ) | use_
 
 fn_item    = "fn" ident "(" [ param { "," param } ] ")" [ "->" type ]
              ( "{" stmt* "}" | [ ";" ] ) ;
-param      = [ ownership ] ident ":" type ;
+param      = [ "comptime" ] [ ownership ] ident ":" type ;
 
 struct_item = "struct" ident "{" { field } "}" ;
 field       = [ ownership ] ident ":" type [ "," ] [ ";" ] ;

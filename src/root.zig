@@ -74,11 +74,12 @@ pub fn analyze(
     try tc.checkModule(module);
 
     const folded = try foldChecked(&tc, module, true);
+    if (folded and !tc.diagnostics.hasErrors()) try @"comptime".finish(&tc, module);
     var bc = borrowck.Checker.init(allocator, module.path, source);
     defer bc.deinit();
-    if (folded) |f| {
+    if (folded) {
         try bc.checkModule(module);
-        try bc.checkForced(f.forced);
+        try bc.checkForced(tc.forced.items);
     }
 
     try tc.diagnostics.printAll(writer);
@@ -91,15 +92,12 @@ pub fn analyze(
     return builder.finish();
 }
 
-/// Fold a module that type checks. Null when the borrow checker must not run,
+/// Fold a module that type checks. False when the borrow checker must not run,
 /// because the module still holds expressions it cannot judge: it would only
 /// add errors that go away with the first one.
-fn foldChecked(tc: *typecheck.Checker, module: *ast.Module, sound: bool) !?@"comptime".Folded {
-    if (sound and !tc.diagnostics.hasErrors()) {
-        const folded = try @"comptime".foldModule(tc, module, .{});
-        return if (folded.ok) folded else null;
-    }
-    return if (try @"comptime".needsFolding(tc, module)) null else .{ .ok = true, .forced = &.{} };
+fn foldChecked(tc: *typecheck.Checker, module: *ast.Module, sound: bool) !bool {
+    if (sound and !tc.diagnostics.hasErrors()) return @"comptime".foldModule(tc, module, .{});
+    return !try @"comptime".needsFolding(tc, module);
 }
 
 /// Check dependencies in graph order with per-unit diagnostics and direct
@@ -121,8 +119,11 @@ pub fn analyzeGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Wri
     var initialized: usize = 0;
     defer for (contexts[0..initialized]) |*context| context.deinit();
     var failed = false;
-    for (graph.units, 0..) |*unit, unit_index| {
-        const context = &contexts[unit_index];
+    const judged = try allocator.alloc(bool, graph.units.len);
+    defer allocator.free(judged);
+    const sound_errors = try allocator.alloc(usize, graph.units.len);
+    defer allocator.free(sound_errors);
+    for (graph.units, contexts, judged, sound_errors) |*unit, *context, *judge, *before| {
         context.* = typecheck.Checker.init(allocator);
         initialized += 1;
         context.diagnostics.source = unit.source;
@@ -139,6 +140,22 @@ pub fn analyzeGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Wri
             };
         }
         try context.checkModuleWithImports(&unit.module, if (unit.is_entry) null else unit.name, imports);
+        // An importer reads this unit's constants and makes instances of its
+        // templates, so a unit folds before the next one is checked, and only
+        // when everything below it is sound.
+        judge.* = try foldChecked(context, &unit.module, !failed);
+        failed = failed or !judge.* or context.diagnostics.hasErrors();
+        before.* = context.diagnostics.count(.err);
+    }
+    // Only now is the set of instances complete. An error in one belongs to
+    // the module that owns the template, which was fine by itself.
+    for (graph.units, contexts, judged, sound_errors) |*unit, *context, *judge, before| {
+        failed = failed or context.diagnostics.hasErrors();
+        if (!judge.*) continue;
+        try @"comptime".finish(context, &unit.module);
+        judge.* = context.diagnostics.count(.err) == before;
+    }
+    for (graph.units, contexts, judged, 0..) |*unit, *context, judge, unit_index| {
         var bc = borrowck.Checker.init(allocator, unit.module.path, unit.source);
         defer bc.deinit();
         // Nominal metadata may be transitively referenced by an exported
@@ -182,11 +199,13 @@ pub fn analyzeGraph(allocator: std.mem.Allocator, graph: *Graph, writer: *Io.Wri
                 }
             }
         }
-        // An importer reads this unit's constants, so a unit folds before the
-        // next one is checked, and only when everything below it is sound.
-        if (try foldChecked(context, &unit.module, !failed)) |folded| {
+        for (try context.foreignTypes()) |foreign| switch (foreign.def) {
+            .structure => |def| try bc.registerImportedStruct(foreign.name, def),
+            .enumeration => |def| try bc.registerImportedEnum(foreign.name, def),
+        };
+        if (judge) {
             try bc.checkModule(&unit.module);
-            try bc.checkForced(folded.forced);
+            try bc.checkForced(context.forced.items);
         }
         try context.diagnostics.printAll(writer);
         try bc.diagnostics.printAll(writer);

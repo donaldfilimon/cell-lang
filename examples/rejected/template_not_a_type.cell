@@ -1,0 +1,8 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: expected a type here
+// A `Type` parameter takes a type.
+pub fn print_int(copy value: Int);
+
+fn id(comptime copy T: Type, copy a: T) -> T { return a }
+
+fn main() { print_int(id(3, 4)) }

@@ -1,0 +1,6 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: 'main' cannot have 'comptime' parameters
+// Nothing calls `main` with arguments.
+pub fn print_int(copy value: Int);
+
+fn main(comptime copy n: Int) { print_int(n) }

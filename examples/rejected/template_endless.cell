@@ -1,0 +1,8 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: needs more than 256 nested instances
+// Every instance needs another one.
+pub fn print_int(copy value: Int);
+
+fn f(comptime copy n: Int) -> Int { return f(n + 1) }
+
+fn main() { print_int(f(0)) }

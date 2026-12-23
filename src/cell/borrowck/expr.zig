@@ -26,7 +26,7 @@ const branchKeyOf = bk_bindings.branchKeyOf;
 
 pub fn checkExpr(self: *Checker, e: *const ast.Expr) Error!void {
     switch (e.kind) {
-        .int, .float, .string, .bool, .constant => {},
+        .int, .float, .string, .bool, .constant, .type_value => {},
         .ident, .field => {
             if (try self.placeOf(e)) |place| try self.readPlace(place);
         },
@@ -577,7 +577,7 @@ pub fn valueMayOwn(self: *Checker, e: *const ast.Expr) Error!bool {
         return shape != .no_resources;
     }
     return switch (e.kind) {
-        .int, .float, .string, .bool, .constant, .comptime_expr, .binary, .struct_lit, .list_lit, .call, .index, .wrap => false,
+        .int, .float, .string, .bool, .constant, .comptime_expr, .type_value, .binary, .struct_lit, .list_lit, .call, .index, .wrap => false,
         .unary => false,
         .annotated => |a| try self.valueMayOwn(a.value),
         .if_expr => |i| (try self.valueMayOwn(i.then_body)) or

@@ -40,7 +40,7 @@ fn statements(body: []ast.Stmt, path: []const u8, source: []const u8) void {
 fn expression(expr: *ast.Expr, path: []const u8, source: []const u8) void {
     mark(&expr.span, path, source);
     switch (expr.kind) {
-        .ident, .int, .float, .string, .bool, .constant => {},
+        .ident, .int, .float, .string, .bool, .constant, .type_value => {},
         .call => |*call| {
             expression(call.callee, path, source);
             for (call.args) |*arg| expression(arg, path, source);

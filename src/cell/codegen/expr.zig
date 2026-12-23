@@ -315,7 +315,7 @@ pub fn emitExpr(self: *Generator, e: *const ast.Expr, indent: usize) EmitError!v
             .variant => |v| try out.print("cell_{s}_{s}", .{ c.type_name, v.name }),
         },
         // Only an unchecked module gets here. Undeclared, so cc refuses it.
-        .comptime_expr => try out.writeAll("cell_comptime_not_evaluated"),
+        .comptime_expr, .type_value => try out.writeAll("cell_comptime_not_evaluated"),
         .call => |c| try self.emitCall(c, indent),
         .binary => |b| {
             try out.writeAll("(");

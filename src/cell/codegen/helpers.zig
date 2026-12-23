@@ -374,7 +374,7 @@ pub fn branchKey(e: *const ast.Expr) usize {
 pub fn exprUses(e: *const ast.Expr, name: []const u8) bool {
     return switch (e.kind) {
         .ident => |n| eq(n, name),
-        .int, .float, .string, .bool, .constant => false,
+        .int, .float, .string, .bool, .constant, .type_value => false,
         .call => |c| blk: {
             if (exprUses(c.callee, name)) break :blk true;
             for (c.args, 0..) |_, i| {
@@ -431,7 +431,7 @@ pub fn collectIdents(arena: std.mem.Allocator, e: *const ast.Expr, set: *std.Arr
             try set.append(arena, n);
             added = true;
         },
-        .int, .float, .string, .bool, .constant => {},
+        .int, .float, .string, .bool, .constant, .type_value => {},
         .call => |c| {
             if (try collectIdents(arena, c.callee, set)) added = true;
             for (c.args, 0..) |_, i| if (try collectIdents(arena, &c.args[i], set)) {

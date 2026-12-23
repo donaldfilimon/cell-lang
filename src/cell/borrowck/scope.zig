@@ -84,7 +84,13 @@ pub fn checkModule(self: *Checker, module: *const ast.Module) Error!void {
     }
     for (module.items) |*item| {
         switch (item.kind) {
-            .fn_def => |*f| try self.checkFn(item.span, f),
+            .fn_def => |*f| {
+                const before = self.diagnostics.count(.err);
+                try self.checkFn(item.span, f);
+                if (f.instance) |instance| if (self.diagnostics.count(.err) != before) {
+                    try self.diagnostics.note(self.allocator, instance.call, try self.msg("in '{s}', first used here", .{instance.label}));
+                };
+            },
             .struct_def => |s| try self.checkStructFields(item.span, s),
             else => {},
         }

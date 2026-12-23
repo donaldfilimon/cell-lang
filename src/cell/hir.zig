@@ -838,26 +838,16 @@ const Lowerer = struct {
     };
 
     fn run(self: *Lowerer) LowerError!Module {
-        // Pass one: named types and signatures, so order of declaration in the
-        // file does not matter to a call or a struct literal.
+        // Pass one: every type name, then the fields and signatures that use
+        // them, so order of declaration in the file does not matter.
         for (self.module.items) |item| {
             switch (item.kind) {
-                .struct_def => |s| {
-                    var fields = try self.arena.alloc(Field, s.fields.len);
-                    for (s.fields, 0..) |f, i| {
-                        fields[i] = .{
-                            .name = f.name,
-                            .ty = self.resolve(&f.ty),
-                            .ownership = f.ownership,
-                        };
-                    }
-                    try self.structs.append(self.arena, .{
-                        .name = s.name,
-                        .symbol = s.symbol,
-                        .fields = fields,
-                        .is_public = s.is_public,
-                    });
-                },
+                .struct_def => |s| try self.structs.append(self.arena, .{
+                    .name = s.name,
+                    .symbol = s.symbol,
+                    .fields = &.{},
+                    .is_public = s.is_public,
+                }),
                 .enum_def => |e| try self.enums.append(self.arena, .{
                     .name = e.name,
                     .symbol = e.symbol,
@@ -865,6 +855,20 @@ const Lowerer = struct {
                     .explicit_values = e.explicit_values,
                     .is_public = e.is_public,
                 }),
+                .fn_def, .const_def, .use_decl => {},
+            }
+        }
+        var next_struct: usize = 0;
+        for (self.module.items) |item| {
+            switch (item.kind) {
+                .struct_def => |s| {
+                    const fields = try self.arena.alloc(Field, s.fields.len);
+                    for (s.fields, fields) |f, *field| {
+                        field.* = .{ .name = f.name, .ty = self.resolve(&f.ty), .ownership = f.ownership };
+                    }
+                    self.structs.items[next_struct].fields = fields;
+                    next_struct += 1;
+                },
                 .fn_def => |f| try self.sigs.append(self.arena, .{
                     .name = f.name,
                     .symbol = try self.symbolFor(f),
@@ -872,7 +876,7 @@ const Lowerer = struct {
                     .ret = if (f.return_type) |*rt| self.resolve(rt) else types.t_unit,
                     .ret_ownership = returnOwnership(f.return_type),
                 }),
-                .const_def, .use_decl => {},
+                .enum_def, .const_def, .use_decl => {},
             }
         }
 
@@ -1459,7 +1463,7 @@ const Lowerer = struct {
     fn astExprUses(e: *const ast.Expr, name: []const u8) bool {
         return switch (e.kind) {
             .ident => |n| std.mem.eql(u8, n, name),
-            .int, .float, .string, .bool, .constant => false,
+            .int, .float, .string, .bool, .constant, .type_value => false,
             .call => |c| blk: {
                 if (astExprUses(c.callee, name)) break :blk true;
                 for (c.args, 0..) |_, i| {
@@ -2091,7 +2095,7 @@ const Lowerer = struct {
                 .bool => |v| self.lit(e.span, types.t_bool, .{ .bool_const = v }),
                 .variant => |v| self.lit(e.span, .{ .enum_type = c.type_name }, .{ .enum_const = .{ .enum_name = c.type_name, .variant = v.name, .value = v.value } }),
             },
-            .comptime_expr => {
+            .comptime_expr, .type_value => {
                 try self.cannotLower(e.span, "a compile-time expression that was never evaluated");
                 return self.lit(e.span, types.t_unknown, .{ .int_const = 0 });
             },

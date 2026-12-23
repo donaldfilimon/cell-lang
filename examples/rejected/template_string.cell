@@ -1,0 +1,8 @@
+// EXPECT: currently-rejected
+// EXPECT-ERROR: a 'comptime' parameter of type String is not implemented
+// Only scalars, payload-free enums and types can be arguments so far.
+pub fn print_int(copy value: Int);
+
+fn f(comptime copy s: String) -> Int { return 1 }
+
+fn main() { print_int(f("a")) }

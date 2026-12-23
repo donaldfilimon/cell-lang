@@ -18,6 +18,7 @@ const std = @import("std");
 const ast = @import("ast.zig");
 const diag = @import("diag.zig");
 const types = @import("types.zig");
+const generic = @import("generic.zig");
 
 const Type = types.Type;
 
@@ -65,6 +66,14 @@ pub const Checker = struct {
     /// Unannotated consts whose type is known, and those being inferred.
     consts_done: std.hash_map.Auto(*const ast.ConstDef, void) = .empty,
     consts_pending: std.hash_map.Auto(*const ast.ConstDef, void) = .empty,
+
+    /// Instances of this module's templates, and expressions that ran at
+    /// compile time in it. `comptime.zig` fills both.
+    instances: std.ArrayList(*ast.Item) = .empty,
+    forced: std.ArrayList(ast.Expr) = .empty,
+    /// Types named by an instance that this module does not import, by
+    /// canonical name, with the checker that owns each.
+    foreign: std.hash_map.String(*Checker) = .empty,
 
     /// Declared return type of the function whose body is being checked.
     fn_return: Type = types.t_unit,
@@ -114,6 +123,9 @@ pub const Checker = struct {
         self.enums.deinit(self.allocator);
         self.consts_done.deinit(self.allocator);
         self.consts_pending.deinit(self.allocator);
+        self.instances.deinit(self.allocator);
+        self.forced.deinit(self.allocator);
+        self.foreign.deinit(self.allocator);
         self.diagnostics.deinit(self.allocator);
         self.arena_state.deinit();
     }
@@ -211,6 +223,7 @@ pub const Checker = struct {
         for (module.items) |*item| {
             if (item.kind == .fn_def and std.mem.eql(u8, item.kind.fn_def.name, name)) return &item.kind.fn_def;
         }
+        for (self.instances.items) |item| if (std.mem.eql(u8, item.kind.fn_def.name, name)) return &item.kind.fn_def;
         return null;
     }
 
@@ -234,6 +247,16 @@ pub const Checker = struct {
             if (entry.depth == 0 and std.mem.eql(u8, entry.name, name)) return entry.sym.ty;
         }
         return types.t_unknown;
+    }
+
+    /// Is `name` taken by any item, so that a new function cannot have it?
+    pub fn isDeclared(self: *const Checker, name: []const u8) bool {
+        for (self.module.?.items) |item| if (std.mem.eql(u8, itemName(item), name)) return true;
+        return self.findFunction(name) != null;
+    }
+
+    pub fn isEnumName(self: *const Checker, name: []const u8) bool {
+        return self.enums.contains(name);
     }
 
     /// Memory that lives as long as the diagnostics do.
@@ -282,8 +305,8 @@ pub const Checker = struct {
 
     pub fn exportedFunction(self: *Checker, name: []const u8) CheckError!?ast.FnDef {
         const module = self.module orelse return null;
-        for (module.items) |item| {
-            if (item.kind != .fn_def or !item.kind.fn_def.is_public or !std.mem.eql(u8, item.kind.fn_def.name, name)) continue;
+        for (module.items) |*item| {
+            if (item.kind != .fn_def or generic.isTemplate(&item.kind.fn_def) or !item.kind.fn_def.is_public or !std.mem.eql(u8, item.kind.fn_def.name, name)) continue;
             var def = item.kind.fn_def;
             def.name = try self.nominalName(name);
             def.params = try self.arena().dupe(ast.Param, def.params);
@@ -297,12 +320,36 @@ pub const Checker = struct {
 
     pub fn exportedStruct(self: *Checker, name: []const u8) CheckError!?ast.StructDef {
         const def = self.structs.get(name) orelse return null;
-        if (!def.is_public) return null;
+        return if (def.is_public) try self.canonicalStruct(def) else null;
+    }
+
+    fn canonicalStruct(self: *Checker, def: ast.StructDef) CheckError!ast.StructDef {
         var result = def;
         result.name = try self.nominalName(def.name);
         result.fields = try self.arena().dupe(ast.Field, def.fields);
         for (result.fields) |*field| field.ty = try self.normalizedType(field.ty);
         return result;
+    }
+
+    pub const Nominal = struct { name: []const u8, def: union(enum) { structure: ast.StructDef, enumeration: ast.EnumDef } };
+
+    /// Every type in `foreign`, spelled as instances spell it.
+    pub fn foreignTypes(self: *Checker) CheckError![]const Nominal {
+        var out: std.ArrayList(Nominal) = .empty;
+        var it = self.foreign.iterator();
+        while (it.next()) |entry| {
+            const context = entry.value_ptr.*;
+            const identity = entry.key_ptr.*;
+            const name = try std.fmt.allocPrint(self.arena(), "{c}{s}", .{ ast.foreign_mark, identity });
+            if (context.structs.get(identity)) |def| {
+                try out.append(self.arena(), .{ .name = name, .def = .{ .structure = try context.canonicalStruct(def) } });
+            } else if (context.enums.get(identity)) |def| {
+                var named = def;
+                named.name = identity;
+                try out.append(self.arena(), .{ .name = name, .def = .{ .enumeration = named } });
+            }
+        }
+        return out.items;
     }
 
     pub fn exportedEnum(self: *Checker, name: []const u8) CheckError!?ast.EnumDef {
@@ -397,24 +444,7 @@ pub const Checker = struct {
         // `struct A { b: B }` may mention `B` before `B` is written.
         for (items) |*item| {
             switch (item.kind) {
-                .fn_def => |f| {
-                    const params = try self.arena().alloc(Type, f.params.len);
-                    for (f.params, 0..) |p, i| {
-                        if (f.is_public) try self.publicType(p.ty, item.span);
-                        params[i] = try self.resolveType(&p.ty, item.span);
-                        try self.refuseUnitValue(item.span, params[i]);
-                    }
-                    if (f.is_public) {
-                        if (f.return_type) |rt| try self.publicType(rt, item.span);
-                    }
-                    const ret = try self.arena().create(Type);
-                    ret.* = if (f.return_type) |rt| try self.resolveType(&rt, item.span) else types.t_unit;
-                    try self.declare(item.span, f.name, .{
-                        .ownership = .copy,
-                        .mutable = false,
-                        .ty = .{ .func = .{ .params = params, .ret = ret } },
-                    });
-                },
+                .fn_def => |*f| try self.declareFunction(item.span, f),
                 .struct_def => |s| {
                     for (s.fields) |field| {
                         if (s.is_public) try self.publicType(field.ty, item.span);
@@ -441,6 +471,214 @@ pub const Checker = struct {
         for (items) |*item| {
             if (item.kind == .const_def and item.kind.const_def.ty == null) try self.inferConst(&item.kind.const_def);
         }
+    }
+
+    fn declareFunction(self: *Checker, span: ast.Span, f: *const ast.FnDef) CheckError!void {
+        if (f.is_public and f.instance == null) {
+            for (f.params) |p| try self.publicType(p.ty, span);
+            if (f.return_type) |rt| try self.publicType(rt, span);
+        }
+        const ty: Type = if (generic.isTemplate(f)) blk: {
+            // Its types depend on arguments nobody has given yet.
+            for (f.params, 0..) |p, i| {
+                for (f.params[0..i]) |previous| if (std.mem.eql(u8, previous.name, p.name)) try self.duplicate(span, p.name);
+            }
+            if (std.mem.eql(u8, f.name, "main")) try self.errf(span, "'main' cannot have 'comptime' parameters", .{});
+            break :blk types.t_unknown;
+        } else blk: {
+            const params = try self.arena().alloc(Type, f.params.len);
+            for (f.params, params) |p, *param| {
+                if (isTypeType(p.ty) and !self.structs.contains("Type") and !self.enums.contains("Type")) {
+                    try self.errf(span, "'Type' exists only at compile time; write 'comptime copy {s}: Type'", .{p.name});
+                    param.* = types.t_unknown;
+                    continue;
+                }
+                param.* = try self.resolveType(&p.ty, span);
+                try self.refuseUnitValue(span, param.*);
+            }
+            const ret = try self.arena().create(Type);
+            ret.* = if (f.return_type) |rt| try self.resolveType(&rt, span) else types.t_unit;
+            break :blk .{ .func = .{ .params = params, .ret = ret } };
+        };
+        try self.declare(span, f.name, .{ .ownership = .copy, .mutable = false, .ty = ty });
+    }
+
+    // -- templates ------------------------------------------------------------
+
+    pub const Template = struct { owner: *Checker, def: *const ast.FnDef };
+
+    pub fn isTypeType(te: ast.TypeExpr) bool {
+        return te == .name and std.mem.eql(u8, te.name, "Type");
+    }
+
+    /// The template that calling `callee` would use. The caller must know that
+    /// no local hides the name.
+    pub fn templateNamed(self: *const Checker, callee: *const ast.Expr) ?Template {
+        var e = callee;
+        while (e.kind == .annotated) e = e.kind.annotated.value;
+        const owner: *Checker, const name = switch (e.kind) {
+            .ident => |name| .{ @constCast(self), name },
+            .field => |f| if (f.base.kind == .ident) .{ self.importedContext(f.base.kind.ident) orelse return null, f.name } else return null,
+            else => return null,
+        };
+        const def = owner.findFunction(name) orelse return null;
+        if (!generic.isTemplate(def) or (owner != self and !def.is_public)) return null;
+        return .{ .owner = owner, .def = def };
+    }
+
+    fn templateCallee(self: *const Checker, callee: *const ast.Expr) ?Template {
+        const root = ast.rootName(callee) orelse return null;
+        const found = self.templateNamed(callee) orelse return null;
+        return if (self.isLocal(root)) null else found;
+    }
+
+    /// A template call checks its arguments against the signature that the
+    /// type arguments give it. Values come later: no type depends on one yet.
+    fn checkTemplateCall(self: *Checker, span: ast.Span, c: *const CallExpr, template: Template) CheckError!Type {
+        const def = template.def;
+        const owner = template.owner;
+        if (def.params.len != c.args.len) {
+            try self.errf(span, "expected {d} arguments, found {d}", .{ def.params.len, c.args.len });
+            return types.t_unknown;
+        }
+        if (def.body == null) {
+            try self.errf(span, "'{s}' has no body to compile for these arguments", .{def.name});
+            return types.t_unknown;
+        }
+        const keep = self.module.?.allocator;
+        var bindings: std.ArrayList(generic.Binding) = .empty;
+        var known = true;
+        for (def.params, c.args, 1..) |p, *arg, number| {
+            if (p.is_comptime and isTypeType(p.ty)) {
+                const te = try self.typeArgument(arg) orelse {
+                    known = false;
+                    continue;
+                };
+                arg.kind = .{ .type_value = te };
+                try bindings.append(self.arena(), .{ .name = p.name, .value = .{ .type = try self.translate(owner, te) } });
+                continue;
+            }
+            const substitution: generic.Substitution = .{ .arena = keep, .bindings = bindings.items };
+            const written = try substitution.typeExpr(p.ty);
+            const want = try owner.resolveTypeQuiet(&written);
+            if (want.isUnknown() and known) {
+                try self.errf(arg.span, "parameter '{s}' of '{s}' has an unknown type", .{ p.name, def.name });
+                known = false;
+            }
+            if (p.is_comptime) {
+                if (!isConstant(want)) {
+                    try self.errf(arg.span, "a 'comptime' parameter of type {s} is not implemented", .{try self.typeName(want)});
+                    known = false;
+                }
+                if (arg.kind != .comptime_expr and arg.kind != .constant) {
+                    const inner = try keep.create(ast.Expr);
+                    inner.* = arg.*;
+                    arg.kind = .{ .comptime_expr = .{ .value = inner } };
+                }
+            }
+            const actual = try self.checkExprIn(arg, want);
+            if (needsTypeError(want, actual, arg)) {
+                try self.errf(arg.span, "argument {d} has type {s}, expected {s}", .{ number, try self.typeName(actual), try self.typeName(want) });
+            }
+        }
+        if (!known) return types.t_unknown;
+        const rt = def.return_type orelse return types.t_unit;
+        const substitution: generic.Substitution = .{ .arena = keep, .bindings = bindings.items };
+        const written = try substitution.typeExpr(rt);
+        const ret = try owner.resolveTypeQuiet(&written);
+        if (ret.isUnknown()) try self.errf(span, "'{s}' returns an unknown type", .{def.name});
+        return ret;
+    }
+
+    /// Types that a compile-time value can have today.
+    fn isConstant(ty: Type) bool {
+        return ty.isUnknown() or ty.isNumeric() or ty == .boolean or ty == .enum_type;
+    }
+
+    /// Read an argument as a type: `Int`, `Point`, `geo.Point` or `[Int]`.
+    /// Null when it is not one, which is reported.
+    pub fn typeArgument(self: *Checker, e: *const ast.Expr) CheckError!?ast.TypeExpr {
+        const te = try self.writtenType(e) orelse return null;
+        const ty = try self.resolveType(&te, e.span);
+        return if (ty.isUnknown()) null else te;
+    }
+
+    fn writtenType(self: *Checker, e: *const ast.Expr) CheckError!?ast.TypeExpr {
+        const keep = self.module.?.allocator;
+        switch (e.kind) {
+            .type_value => |te| return te,
+            .ident => |name| {
+                if (self.lookup(name) == null) return .{ .name = name };
+                try self.errf(e.span, "'{s}' is a value, not a type", .{name});
+                return null;
+            },
+            .field => |f| if (f.base.kind == .ident and self.lookup(f.base.kind.ident) == null) {
+                return .{ .name = try std.fmt.allocPrint(keep, "{s}.{s}", .{ f.base.kind.ident, f.name }) };
+            },
+            .list_lit => |items| if (items.len == 1) {
+                const inner = try keep.create(ast.TypeExpr);
+                inner.* = try self.writtenType(&items[0]) orelse return null;
+                return .{ .list = inner };
+            },
+            else => {},
+        }
+        try self.errf(e.span, "expected a type here", .{});
+        return null;
+    }
+
+    /// Rewrite a type this module names so that `owner` can resolve it.
+    pub fn translate(self: *Checker, owner: *Checker, te: ast.TypeExpr) CheckError!ast.TypeExpr {
+        if (owner == self) return te;
+        const keep = owner.module.?.allocator;
+        switch (te) {
+            .unit => return te,
+            .name => {
+                const identity = switch (try self.resolveTypeQuiet(&te)) {
+                    .struct_type, .enum_type => |name| name,
+                    else => return te,
+                };
+                const context = self.structContext(identity) orelse self.enumContext(identity) orelse return te;
+                if (context == owner) {
+                    const start = if (owner.unit_name) |unit| unit.len + 1 else 0;
+                    return .{ .name = identity[start..] };
+                }
+                try owner.foreign.put(owner.allocator, try owner.arena().dupe(u8, identity), context);
+                return .{ .name = try std.fmt.allocPrint(keep, "{c}{s}", .{ ast.foreign_mark, identity }) };
+            },
+            .optional, .list => |inner| {
+                const out = try keep.create(ast.TypeExpr);
+                out.* = try self.translate(owner, inner.*);
+                return if (te == .list) .{ .list = out } else .{ .optional = out };
+            },
+            .ref => |r| {
+                const out = try keep.create(ast.TypeExpr);
+                out.* = try self.translate(owner, r.inner.*);
+                return .{ .ref = .{ .ownership = r.ownership, .inner = out } };
+            },
+            .result => |r| {
+                const ok = try keep.create(ast.TypeExpr);
+                const err = try keep.create(ast.TypeExpr);
+                ok.* = try self.translate(owner, r.ok.*);
+                err.* = try self.translate(owner, r.err.*);
+                return .{ .result = .{ .ok = ok, .err = err } };
+            },
+        }
+    }
+
+    /// Declare and check an instance. False when it has errors, all reported.
+    pub fn addInstance(self: *Checker, item: *ast.Item) CheckError!bool {
+        const before = self.diagnostics.count(.err);
+        try self.instances.append(self.allocator, item);
+        try self.declareFunction(item.span, &item.kind.fn_def);
+        if (self.diagnostics.count(.err) == before) try self.checkFn(item.span, &item.kind.fn_def);
+        return self.diagnostics.count(.err) == before;
+    }
+
+    /// Check an expression that uses only module-level names, after the module.
+    pub fn checkClosed(self: *Checker, e: *ast.Expr) CheckError!?Type {
+        const before = self.diagnostics.count(.err);
+        const ty = try self.checkExpr(e);
+        return if (self.diagnostics.count(.err) == before) ty else null;
     }
 
     /// Give an unannotated const its type. Safe to call from inside another
@@ -479,7 +717,7 @@ pub const Checker = struct {
     }
 
     fn checkConstType(self: *Checker, span: ast.Span, ty: Type) CheckError!void {
-        if (ty.isUnknown() or ty.isNumeric() or ty == .boolean or ty == .enum_type) return;
+        if (isConstant(ty)) return;
         try self.errf(span, "a 'const' of type {s} is not implemented", .{try self.typeName(ty)});
     }
 
@@ -505,11 +743,15 @@ pub const Checker = struct {
     }
 
     fn isConstName(self: *const Checker, name: []const u8) bool {
+        return !self.isLocal(name) and self.findConst(name) != null;
+    }
+
+    fn isLocal(self: *const Checker, name: []const u8) bool {
         var i = self.scopes.items.len;
         while (i > 0) {
             i -= 1;
             const entry = self.scopes.items[i];
-            if (std.mem.eql(u8, entry.name, name)) return entry.depth == 0 and self.findConst(name) != null;
+            if (std.mem.eql(u8, entry.name, name)) return entry.depth != 0;
         }
         return false;
     }
@@ -534,7 +776,8 @@ pub const Checker = struct {
 
     fn checkItem(self: *Checker, item: *ast.Item) CheckError!void {
         switch (item.kind) {
-            .fn_def => |*f| try self.checkFn(item.span, f),
+            // A template has no types to check; each instance is checked whole.
+            .fn_def => |*f| if (!generic.isTemplate(f)) try self.checkFn(item.span, f),
             .const_def => |*c| try self.checkConst(c),
             .struct_def, .enum_def, .use_decl => {},
         }
@@ -718,7 +961,7 @@ pub const Checker = struct {
     /// return, counts. Anything subtler is reported as missing, which errs
     /// toward a diagnostic on correct code rather than silence on incorrect
     /// code.
-    fn alwaysReturns(stmts: []const ast.Stmt) bool {
+    pub fn alwaysReturns(stmts: []const ast.Stmt) bool {
         for (stmts) |s| {
             switch (s.kind) {
                 .return_stmt => return true,
@@ -759,7 +1002,9 @@ pub const Checker = struct {
         switch (expr.kind) {
             .ident => |name| {
                 if (self.lookup(name)) |sym| {
-                    if (sym.ty.isUnknown() and self.isConstName(name)) {
+                    if (sym.ty.isUnknown() and self.templateCallee(expr) != null) {
+                        try self.errf(expr.span, "'{s}' has 'comptime' parameters, so it can only be called", .{name});
+                    } else if (sym.ty.isUnknown() and self.isConstName(name)) {
                         const def = @constCast(self.findConst(name).?);
                         if (def.ty == null) {
                             try self.inferConst(def);
@@ -777,6 +1022,10 @@ pub const Checker = struct {
             .bool => return types.t_bool,
             // The type is part of the constant; nothing here can change it.
             .constant => |c| return types.fromPrimitiveName(c.type_name) orelse .{ .enum_type = c.type_name },
+            .type_value => {
+                try self.errf(expr.span, "a type is not a value", .{});
+                return types.t_unknown;
+            },
             .comptime_expr => |*c| {
                 c.slot = if (expected) |want| (if (want.isNumeric()) try self.typeName(want) else null) else null;
                 return try self.checkExprIn(c.value, expected);
@@ -1080,6 +1329,7 @@ pub const Checker = struct {
     }
 
     fn checkCall(self: *Checker, span: ast.Span, c: *const CallExpr) CheckError!Type {
+        if (self.templateCallee(c.callee)) |template| return self.checkTemplateCall(span, c, template);
         const callee = try self.checkExpr(c.callee);
 
         // Each argument is walked exactly once and its type kept. Recomputing
@@ -1225,6 +1475,7 @@ pub const Checker = struct {
     }
 
     fn enumContext(self: *Checker, name: []const u8) ?*Checker {
+        if (self.foreign.get(name)) |context| if (context.enums.contains(name)) return context;
         if (self.enums.contains(name)) return self;
         for (self.import_contexts.items) |context| if (context.enumContext(name)) |found| return found;
         return null;
@@ -1261,6 +1512,7 @@ pub const Checker = struct {
     }
 
     fn structContext(self: *Checker, name: []const u8) ?*Checker {
+        if (self.foreign.get(name)) |context| if (context.structs.contains(name)) return context;
         if (self.structs.contains(name)) return self;
         for (self.import_contexts.items) |context| if (context.structContext(name)) |found| return found;
         return null;
@@ -1281,7 +1533,12 @@ pub const Checker = struct {
                     }
                     const context = self.import_contexts.items[index];
                     return switch (item.kind) {
-                        .fn_def => |def| if (context.lookup(def.name)) |sym| sym.ty else types.t_unknown,
+                        .fn_def => |*def| blk: {
+                            if (generic.isTemplate(def)) {
+                                try self.errf(span, "'{s}.{s}' has 'comptime' parameters, so it can only be called", .{ qualifier, f.name });
+                            }
+                            break :blk if (context.lookup(def.name)) |sym| sym.ty else types.t_unknown;
+                        },
                         .enum_def, .struct_def => blk: {
                             try self.errf(span, "type '{s}.{s}' cannot be used as a value", .{ qualifier, f.name });
                             break :blk types.t_unknown;
@@ -1380,7 +1637,7 @@ pub const Checker = struct {
     }
 
     fn checkStructLit(self: *Checker, span: ast.Span, sl: *const StructLitExpr) CheckError!Type {
-        if (std.mem.indexOfScalar(u8, sl.name, '.') == null and !self.structs.contains(sl.name)) {
+        if (std.mem.indexOfScalar(u8, sl.name, '.') == null and sl.name[0] != ast.foreign_mark and !self.structs.contains(sl.name)) {
             for (sl.fields) |*fi| _ = try self.checkExpr(&fi.value);
             try self.errf(span, "unknown struct type '{s}'", .{sl.name});
             return types.t_unknown;
@@ -1554,6 +1811,10 @@ pub const Checker = struct {
         return switch (te.*) {
             .name => |n| blk: {
                 if (types.fromPrimitiveName(n)) |p| break :blk p;
+                if (n[0] == ast.foreign_mark) {
+                    const context = self.foreign.get(n[1..]) orelse break :blk types.t_unknown;
+                    break :blk if (context.structs.contains(n[1..])) .{ .struct_type = n[1..] } else .{ .enum_type = n[1..] };
+                }
                 if (try self.importedType(n, span, report)) |ty| break :blk ty;
                 if (self.structs.get(n)) |def| break :blk Type{ .struct_type = try self.nominalName(def.name) };
                 if (self.enums.get(n)) |def| break :blk Type{ .enum_type = try self.nominalName(def.name) };

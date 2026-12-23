@@ -3,9 +3,12 @@
 //! `foldModule` runs once per module, after it type checks. It evaluates every
 //! forced expression and replaces it in the AST with a `constant` node that
 //! carries its value and its type. Borrow checking comes after, so it sees a
-//! constant where one is used, and gets the forced expressions separately. `program.compose` and
-//! all three backends therefore only ever see the finished value. None of them
-//! evaluates anything, so none can disagree about the answer.
+//! constant where one is used, and gets the forced expressions separately.
+//! `program.compose` and all three backends therefore only ever see the finished
+//! value. None of them evaluates anything, so none can disagree about the answer.
+//!
+//! It also makes the instances of functions with `comptime` parameters
+//! (`generic.zig`) and points each call at its own.
 //!
 //! A forced expression that cannot be evaluated is an error at the operation
 //! that failed. It is never left behind to run at run time.
@@ -23,6 +26,7 @@ const std = @import("std");
 const ast = @import("ast.zig");
 const types = @import("types.zig");
 const typecheck = @import("typecheck.zig");
+const generic = @import("generic.zig");
 
 const Type = types.Type;
 const Checker = typecheck.Checker;
@@ -38,6 +42,10 @@ pub const Limits = struct {
     /// compiler's own stack, which each of them uses.
     nesting: u32 = 4096,
     memory: usize = 64 << 20,
+    /// Copies of templates made while folding one module, and how many may
+    /// each need the next.
+    instances: u32 = 10_000,
+    instance_depth: u32 = 256,
 };
 
 pub const Value = union(enum) {
@@ -100,6 +108,7 @@ const EvalError = Error || Failed;
 const Evaluator = struct {
     /// Receives diagnostics; the module that contains the forced expression.
     home: *Checker,
+    folder: *Folder,
     memory: *std.heap.ArenaAllocator,
     arena: std.mem.Allocator,
     limits: Limits,
@@ -336,6 +345,7 @@ const Evaluator = struct {
                 }
                 return self.fail(e.span, "no match arm accepts this value", .{});
             },
+            .type_value => return self.fail(e.span, "a type is not a value", .{}),
             .string, .index, .struct_lit, .list_lit, .wrap => {
                 return self.fail(e.span, "{s} cannot be evaluated at compile time yet", .{switch (e.kind) {
                     .string => "a String",
@@ -404,18 +414,54 @@ const Evaluator = struct {
         const def = context.findFunction(name) orelse
             return self.fail(e.span, "'{s}' cannot be called at compile time", .{name});
         if (context.is_compiler) return self.intrinsic(e.span, name, args);
-        const body = def.body orelse
-            return self.fail(e.span, "'{s}' is an external function and cannot run at compile time", .{name});
-
-        const label = try std.fmt.allocPrint(self.arena, "this call to '{s}'", .{name});
+        if (generic.isTemplate(def)) return self.templateCall(e.span, .{ .owner = context, .def = def }, args);
         // Arguments belong to the caller, left to right, before the new frame.
         const values = try self.arena.alloc(Value, args.len);
         for (args, def.params, values) |*arg, *param, *out| {
             const want = try context.resolveTypeQuiet(&param.ty);
             out.* = coerce(try self.value(arg, want), want);
         }
+        return self.invoke(e.span, context, def, name, values);
+    }
+
+    /// Compile-time arguments are evaluated in place among the others, then
+    /// the instance runs with what is left.
+    fn templateCall(self: *Evaluator, span: ast.Span, template: Checker.Template, args: []const ast.Expr) EvalError!Value {
+        const here = self.frame().context;
+        const keep = template.owner.module.?.allocator;
+        var bindings: std.ArrayList(generic.Binding) = .empty;
+        var values: std.ArrayList(Value) = .empty;
+        for (template.def.params, args) |p, *arg| {
+            if (arg.kind == .type_value) {
+                try bindings.append(self.arena, .{ .name = p.name, .value = .{ .type = try here.translate(template.owner, arg.kind.type_value) } });
+                continue;
+            }
+            const substitution: generic.Substitution = .{ .arena = self.arena, .bindings = bindings.items };
+            const written = try substitution.typeExpr(p.ty);
+            const want = try template.owner.resolveTypeQuiet(&written);
+            const v = coerce(try self.value(arg, want), want);
+            if (p.is_comptime) {
+                try bindings.append(self.arena, .{ .name = p.name, .value = .{ .constant = try toConstant(keep, v) } });
+            } else try values.append(self.arena, v);
+        }
+        const caller = self.folder.checker;
+        self.folder.checker = here;
+        defer self.folder.checker = caller;
+        const before = self.folder.failures;
+        const def = try self.folder.instantiate(template, bindings.items, span) orelse {
+            // Already reported; `evaluate` counts this failure once.
+            self.folder.failures = before;
+            return error.EvaluationFailed;
+        };
+        return self.invoke(span, template.owner, def, template.def.name, values.items);
+    }
+
+    fn invoke(self: *Evaluator, span: ast.Span, context: *Checker, def: *const ast.FnDef, name: []const u8, values: []const Value) EvalError!Value {
+        const body = def.body orelse
+            return self.fail(span, "'{s}' is an external function and cannot run at compile time", .{name});
+        const label = try std.fmt.allocPrint(self.arena, "this call to '{s}'", .{name});
         const ret = if (def.return_type) |*ty| try context.resolveTypeQuiet(ty) else types.t_unit;
-        try self.enter(context, label, e.span, ret);
+        try self.enter(context, label, span, ret);
         defer self.leave();
         for (def.params, values) |param, v| try self.bind(param.name, v);
         for (body) |*s| {
@@ -623,6 +669,16 @@ fn coerce(v: Value, want: ?Type) Value {
     return .{ .float = .{ .ty = ty, .v = @as(f32, @floatCast(v.float.v)) } };
 }
 
+fn toConstant(keep: std.mem.Allocator, v: Value) Error!ast.Constant {
+    return switch (v) {
+        .unit => unreachable, // a caller has no constant to store
+        .int => |i| .{ .type_name = primitiveName(i.ty), .value = .{ .int = @intCast(i.v) } },
+        .float => |f| .{ .type_name = primitiveName(f.ty), .value = .{ .float = f.v } },
+        .boolean => |b| .{ .type_name = "Bool", .value = .{ .bool = b } },
+        .variant => |e| .{ .type_name = try keep.dupe(u8, e.enum_name), .value = .{ .variant = .{ .name = e.name, .value = e.value } } },
+    };
+}
+
 fn fromConstant(c: ast.Constant) Value {
     return switch (c.value) {
         .int => |v| .{ .int = .{ .ty = types.fromPrimitiveName(c.type_name).?, .v = v } },
@@ -634,32 +690,29 @@ fn fromConstant(c: ast.Constant) Value {
 
 // -- folding ----------------------------------------------------------------
 
-pub const Folded = struct {
-    ok: bool,
-    /// Every expression that ran, for the borrow checker. Lives as long as the
-    /// type checker does.
-    forced: []const ast.Expr,
-};
-
-/// Does this module still hold anything `foldModule` would replace?
+/// Does this module still hold anything `foldModule` or `finish` would replace?
 pub fn needsFolding(checker: *Checker, module: *ast.Module) Error!bool {
     var scratch: std.heap.ArenaAllocator = .init(checker.allocator);
     defer scratch.deinit();
-    var folder: Folder = .{ .checker = checker, .arena = scratch.allocator(), .keep = undefined, .limits = .{}, .scan = true };
+    var folder: Folder = .{ .checker = checker, .arena = scratch.allocator(), .limits = .{}, .scan = true };
     for (module.items) |*item| {
         if (item.kind == .const_def) return true;
-        if (item.kind == .fn_def) try folder.function(&item.kind.fn_def);
+        if (item.kind != .fn_def) continue;
+        if (generic.isTemplate(&item.kind.fn_def)) return true;
+        try folder.function(&item.kind.fn_def);
     }
     return folder.found;
 }
 
-/// Evaluate every const and every `comptime` in a checked module, in place.
-/// Imported modules must be folded already. Problems land in
-/// `checker.diagnostics`, and a module that has any must not be emitted.
-pub fn foldModule(checker: *Checker, module: *ast.Module, limits: Limits) Error!Folded {
+/// Evaluate every const and every `comptime` in a checked module, in place,
+/// and make the instances its calls need, in whichever module owns each
+/// template. Imported modules must be folded already. False when something
+/// failed; the errors are in the bags of the modules involved, and then
+/// nothing may be emitted.
+pub fn foldModule(checker: *Checker, module: *ast.Module, limits: Limits) Error!bool {
     var scratch: std.heap.ArenaAllocator = .init(checker.allocator);
     defer scratch.deinit();
-    var folder: Folder = .{ .checker = checker, .arena = scratch.allocator(), .keep = module.allocator, .limits = limits };
+    var folder: Folder = .{ .checker = checker, .arena = scratch.allocator(), .limits = limits };
 
     for (module.items) |*item| {
         if (item.kind != .const_def) continue;
@@ -669,27 +722,348 @@ pub fn foldModule(checker: *Checker, module: *ast.Module, limits: Limits) Error!
         try folder.force(&def.value, &def.value, want, def);
     }
     // Every use of a failed const would only repeat its error.
-    if (folder.failures == 0) for (module.items) |*item| {
-        if (item.kind == .fn_def) try folder.function(&item.kind.fn_def);
-    };
-    return .{ .ok = folder.failures == 0, .forced = folder.forced.items };
+    if (folder.failures != 0) return false;
+    for (module.items) |*item| {
+        if (item.kind == .fn_def and !generic.isTemplate(&item.kind.fn_def)) try folder.function(&item.kind.fn_def);
+    }
+    var next: usize = 0;
+    while (next < folder.work.items.len) : (next += 1) {
+        const work = folder.work.items[next];
+        folder.checker = work.owner;
+        folder.depth = work.depth;
+        try folder.function(work.def);
+    }
+    return folder.failures == 0;
+}
+
+/// Swap a module's templates for their instances, once no other module can
+/// ask for more. Everything after this sees plain functions only.
+pub fn finish(checker: *Checker, module: *ast.Module) Error!void {
+    var items: std.ArrayList(ast.Item) = .empty;
+    for (module.items) |item| {
+        if (item.kind != .fn_def or !generic.isTemplate(&item.kind.fn_def)) try items.append(module.allocator, item);
+    }
+    for (checker.instances.items) |item| try items.append(module.allocator, item.*);
+    module.items = try items.toOwnedSlice(module.allocator);
 }
 
 const Folder = struct {
+    /// The module being folded.
     checker: *Checker,
     arena: std.mem.Allocator,
-    /// Outlives the checker, like the tree it goes into.
-    keep: std.mem.Allocator,
     limits: Limits,
     /// Runtime names in scope, innermost last. One of them hides a const.
     names: std.ArrayList([]const u8) = .empty,
-    forced: std.ArrayList(ast.Expr) = .empty,
+    /// Instances whose bodies still have to be folded.
+    work: std.ArrayList(Work) = .empty,
+    instances: u32 = 0,
+    /// How many instances led to the one being folded.
+    depth: u32 = 0,
     failures: u32 = 0,
     /// Inside how many forced expressions the walk is.
     forcing: u32 = 0,
     /// Only look for something to fold, and change nothing.
     scan: bool = false,
     found: bool = false,
+
+    const Work = struct { owner: *Checker, def: *ast.FnDef, depth: u32 };
+
+    /// Outlives every checker, like the tree it goes into.
+    fn keep(self: *const Folder) std.mem.Allocator {
+        return self.checker.module.?.allocator;
+    }
+
+    fn report(self: *Folder, span: ast.Span, comptime fmt: []const u8, args: anytype) Error!void {
+        self.failures += 1;
+        const message = try std.fmt.allocPrint(self.checker.messageArena(), fmt, args);
+        try self.checker.diagnostics.err(self.checker.allocator, span, message);
+    }
+
+    // -- instances ----------------------------------------------------------
+
+    /// The instance of `template` for `bindings`, made on first use. Null when
+    /// it does not compile, which is reported.
+    fn instantiate(self: *Folder, template: Checker.Template, bindings: []const generic.Binding, call: ast.Span) Error!?*const ast.FnDef {
+        const owner = template.owner;
+        const label = try self.instanceLabel(template, bindings);
+        for (owner.instances.items) |item| {
+            const def = &item.kind.fn_def;
+            // The label spells every argument, canonically.
+            if (std.mem.eql(u8, def.instance.?.label, label)) return def;
+        }
+        if (self.depth == self.limits.instance_depth) {
+            try self.report(call, "'{s}' needs more than {d} nested instances", .{ label, self.limits.instance_depth });
+            return null;
+        }
+        if (self.instances == self.limits.instances) {
+            try self.report(call, "this module needs more than {d} instances", .{self.limits.instances});
+            return null;
+        }
+        self.instances += 1;
+
+        const tree = owner.module.?.allocator;
+        var number = owner.instances.items.len;
+        const name = while (true) : (number += 1) {
+            const candidate = try std.fmt.allocPrint(tree, "{s}__{d}", .{ template.def.name, number });
+            if (!owner.isDeclared(candidate)) break candidate;
+        };
+        const item = try tree.create(ast.Item);
+        for (owner.module.?.items) |*source| {
+            if (source.kind == .fn_def and &source.kind.fn_def == template.def) item.span = source.span;
+        }
+        var substitution: generic.Substitution = .{ .arena = tree, .bindings = bindings };
+        item.kind = .{ .fn_def = try substitution.function(template.def, name) };
+        const def = &item.kind.fn_def;
+        def.instance = .{ .label = try tree.dupe(u8, label), .call = Evaluator.locate(self.checker, call) };
+
+        const before = self.failures;
+        try self.select(owner, def);
+        if (self.failures == before and try owner.addInstance(item)) {
+            try self.work.append(self.arena, .{ .owner = owner, .def = def, .depth = self.depth + 1 });
+            return def;
+        }
+        if (self.failures == before) self.failures += 1;
+        try owner.diagnostics.note(owner.allocator, def.instance.?.call, try std.fmt.allocPrint(owner.messageArena(), "in '{s}', first used here", .{label}));
+        return null;
+    }
+
+    fn instanceLabel(self: *Folder, template: Checker.Template, bindings: []const generic.Binding) Error![]const u8 {
+        var out: std.Io.Writer.Allocating = .init(self.arena);
+        const w = &out.writer;
+        writeLabel(w, self.arena, template, bindings) catch return error.OutOfMemory;
+        return out.written();
+    }
+
+    fn writeLabel(w: *std.Io.Writer, arena: std.mem.Allocator, template: Checker.Template, bindings: []const generic.Binding) !void {
+        try w.print("{s}(", .{template.def.name});
+        for (bindings, 0..) |b, i| {
+            if (i != 0) try w.writeAll(", ");
+            switch (b.value) {
+                .type => |te| try w.writeAll(try types.name(arena, try template.owner.resolveTypeQuiet(&te))),
+                .constant => |c| switch (c.value) {
+                    .int => |v| try w.print("{d}", .{v}),
+                    .bool => |v| try w.print("{}", .{v}),
+                    .variant => |v| try w.print("{s}.{s}", .{ c.type_name, v.name }),
+                    // The bits tell -0.0 from 0.0.
+                    .float => |v| try w.print("{d} [0x{x}]", .{ v, @as(u64, @bitCast(v)) }),
+                },
+            }
+        }
+        try w.writeByte(')');
+    }
+
+    /// Settle what the arguments decide, before the instance is checked: type
+    /// comparisons, and each `if` and `match` that depends only on constants.
+    /// The branch not taken goes away unchecked, so it may use operations the
+    /// chosen type does not have.
+    fn select(self: *Folder, owner: *Checker, def: *ast.FnDef) Error!void {
+        const saved = .{ self.checker, self.names };
+        defer self.checker, self.names = saved;
+        self.checker = owner;
+        self.names = .empty;
+        for (def.params) |p| try self.names.append(self.arena, p.name);
+        try self.selectStmts(&def.body.?);
+    }
+
+    fn selectStmts(self: *Folder, body: *[]ast.Stmt) Error!void {
+        const mark = self.names.items.len;
+        defer self.names.shrinkRetainingCapacity(mark);
+        for (body.*, 1..) |*s, count| switch (s.kind) {
+            .let => |*l| {
+                if (l.value) |*v| try self.selectExpr(v);
+                try self.names.append(self.arena, l.name);
+            },
+            .expr => |*e| {
+                const conditional = e.kind == .if_expr or e.kind == .match_expr;
+                try self.selectExpr(e);
+                // The rest cannot run, and it may recurse without end.
+                if (conditional and e.kind == .block and Checker.alwaysReturns(e.kind.block)) {
+                    body.* = body.*[0..count];
+                    return;
+                }
+            },
+            .return_stmt => |*opt| if (opt.*) |*e| try self.selectExpr(e),
+            .assign => |*a| {
+                try self.selectExpr(&a.target);
+                try self.selectExpr(&a.value);
+            },
+            .while_stmt => |*w| {
+                try self.selectExpr(&w.cond);
+                try self.selectStmts(&w.body);
+            },
+            .break_stmt, .continue_stmt => {},
+        };
+    }
+
+    fn selectExpr(self: *Folder, e: *ast.Expr) Error!void {
+        switch (e.kind) {
+            .int, .float, .string, .bool, .constant, .type_value, .ident => {},
+            .if_expr => |i| {
+                try self.selectExpr(i.cond);
+                const taken = try self.decide(i.cond) orelse {
+                    try self.selectExpr(i.then_body);
+                    if (i.else_body) |other| try self.selectExpr(other);
+                    return;
+                };
+                if (taken) e.* = i.then_body.* else if (i.else_body) |other| e.* = other.* else e.kind = .{ .block = &.{} };
+                try self.selectExpr(e);
+            },
+            .match_expr => |m| {
+                try self.selectExpr(m.scrutinee);
+                if (try self.chooseArm(m.scrutinee, m.arms)) |body| {
+                    // A block, so that a `return` in it is seen above.
+                    e.* = body.*;
+                    return self.selectExpr(e);
+                }
+                for (m.arms) |*arm| {
+                    const mark = self.names.items.len;
+                    defer self.names.shrinkRetainingCapacity(mark);
+                    try self.bindPattern(&arm.pattern);
+                    if (arm.guard) |g| try self.selectExpr(g);
+                    try self.selectExpr(arm.body);
+                }
+            },
+            .binary => |b| {
+                if ((b.op == .eq or b.op == .ne) and (b.left.kind == .type_value or b.right.kind == .type_value)) {
+                    const left = try self.checker.typeArgument(b.left);
+                    const right = try self.checker.typeArgument(b.right);
+                    if (left == null or right == null) {
+                        self.failures += 1;
+                        return;
+                    }
+                    const a = try types.name(self.arena, try self.checker.resolveTypeQuiet(&left.?));
+                    const z = try types.name(self.arena, try self.checker.resolveTypeQuiet(&right.?));
+                    e.kind = .{ .bool = std.mem.eql(u8, a, z) == (b.op == .eq) };
+                    return;
+                }
+                try self.selectExpr(b.left);
+                try self.selectExpr(b.right);
+            },
+            .unary => |u| try self.selectExpr(u.operand),
+            inline .annotated, .comptime_expr => |a| try self.selectExpr(a.value),
+            .field => |f| try self.selectExpr(f.base),
+            .index => |ix| {
+                try self.selectExpr(ix.base);
+                try self.selectExpr(ix.index);
+            },
+            .call => |c| {
+                try self.selectExpr(c.callee);
+                for (c.args) |*a| try self.selectExpr(a);
+            },
+            .struct_lit => |sl| for (sl.fields) |*f| try self.selectExpr(&f.value),
+            .list_lit => |items| for (items) |*item| try self.selectExpr(item),
+            .block => |*body| try self.selectStmts(body),
+            .wrap => |w| if (w.operand) |operand| try self.selectExpr(operand),
+        }
+    }
+
+    /// The value of a condition that only constants decide, else null.
+    fn decide(self: *Folder, cond: *ast.Expr) Error!?bool {
+        switch (cond.kind) {
+            .annotated => |a| return self.decide(a.value),
+            .unary => |u| if (u.op == .not) return !(try self.decide(u.operand) orelse return null),
+            .binary => |b| if (b.op == .and_op or b.op == .or_op) {
+                const left = try self.decide(b.left) orelse return null;
+                if (left == (b.op == .or_op)) return left;
+                return self.decide(b.right);
+            },
+            else => {},
+        }
+        const v = try self.known(cond) orelse return null;
+        // Anything but a Bool stays for the checker to refuse.
+        return if (v == .boolean) v.boolean else null;
+    }
+
+    fn chooseArm(self: *Folder, scrutinee: *ast.Expr, arms: []ast.MatchArm) Error!?*ast.Expr {
+        const subject = try self.known(scrutinee) orelse return null;
+        for (arms) |*arm| {
+            const hit = switch (arm.pattern.kind) {
+                .wildcard => true,
+                .enum_variant => |v| subject == .variant and std.mem.eql(u8, v.variant, subject.variant.name),
+                .int => |v| subject == .int and subject.int.v == v,
+                .float => |v| subject == .float and subject.float.v == v,
+                .bool => |v| subject == .boolean and subject.boolean == v,
+                .binding, .string, .wrap_pattern => return null,
+            };
+            if (hit) return if (arm.guard == null) arm.body else null;
+        }
+        return null;
+    }
+
+    /// Evaluate an expression made only of constants. Null for any other.
+    fn known(self: *Folder, e: *ast.Expr) Error!?Value {
+        if (!self.isKnown(e)) return null;
+        const before = self.failures;
+        if (try self.checker.checkClosed(e) == null) {
+            self.failures += 1;
+            return null;
+        }
+        self.forcing += 1;
+        defer self.forcing -= 1;
+        try self.expr(e);
+        if (self.failures != before) return null;
+        return self.evaluate(e, e.span, null, null);
+    }
+
+    fn isKnown(self: *const Folder, e: *const ast.Expr) bool {
+        return switch (e.kind) {
+            .int, .float, .bool, .constant, .comptime_expr => true,
+            .annotated => |a| self.isKnown(a.value),
+            .unary => |u| self.isKnown(u.operand),
+            .binary => |b| self.isKnown(b.left) and self.isKnown(b.right),
+            .ident => |name| !self.hidden(name) and self.checker.findConst(name) != null,
+            .field => |f| {
+                const root = ast.rootName(f.base) orelse return false;
+                if (self.hidden(root)) return false;
+                if (self.checker.importedContext(root)) |context| {
+                    return if (f.base.kind == .ident) context.findConst(f.name) != null else true;
+                }
+                return f.base.kind == .ident and self.checker.isEnumName(root);
+            },
+            else => false,
+        };
+    }
+
+    fn bindPattern(self: *Folder, p: *const ast.Pattern) Error!void {
+        switch (p.kind) {
+            .binding => |name| try self.names.append(self.arena, name),
+            .wrap_pattern => |w| if (w.binding) |name| try self.names.append(self.arena, name),
+            else => {},
+        }
+    }
+
+    /// Point a template call at its instance and drop the arguments that are
+    /// now part of it.
+    fn templateCall(self: *Folder, e: *ast.Expr, template: Checker.Template) Error!void {
+        const before = self.failures;
+        const args = e.kind.call.args;
+        var bindings: std.ArrayList(generic.Binding) = .empty;
+        var rest: std.ArrayList(ast.Expr) = .empty;
+        for (template.def.params, args) |p, *arg| {
+            try self.expr(arg);
+            if (!p.is_comptime) {
+                try rest.append(self.keep(), arg.*);
+                continue;
+            }
+            if (self.failures != before) continue;
+            try bindings.append(self.arena, .{
+                .name = p.name,
+                .value = switch (arg.kind) {
+                    .type_value => |te| .{ .type = try self.checker.translate(template.owner, te) },
+                    .constant => |c| .{ .constant = c },
+                    else => unreachable, // folding leaves nothing else here
+                },
+            });
+        }
+        if (self.failures != before) return;
+        const def = try self.instantiate(template, bindings.items, e.span) orelse return;
+        var callee = e.kind.call.callee;
+        while (callee.kind == .annotated) callee = callee.kind.annotated.value;
+        if (callee.kind == .field) callee.kind.field.name = def.name else callee.kind = .{ .ident = def.name };
+        e.kind.call.args = rest.items;
+    }
+
+    // -- values -------------------------------------------------------------
 
     fn function(self: *Folder, f: *ast.FnDef) Error!void {
         const body = f.body orelse return;
@@ -706,32 +1080,30 @@ const Folder = struct {
         try self.expr(body);
         self.forcing -= 1;
         if (self.failures != before) return;
+        const v = try self.evaluate(body, site.span, want, def) orelse return;
+        // Before the site changes: for a const, `body` is the site.
+        try self.checker.forced.append(self.checker.allocator, body.*);
+        site.kind = if (v == .unit) .{ .block = &.{} } else .{ .constant = try toConstant(self.keep(), v) };
+    }
 
+    fn evaluate(self: *Folder, body: *const ast.Expr, site: ast.Span, want: ?Type, def: ?*const ast.ConstDef) Error!?Value {
         var memory: std.heap.ArenaAllocator = .init(self.checker.allocator);
         defer memory.deinit();
         var evaluator: Evaluator = .{
             .home = self.checker,
+            .folder = self,
             .memory = &memory,
             .arena = memory.allocator(),
             .limits = self.limits,
             .runtime = self.names.items,
-            .site = site.span,
+            .site = site,
         };
-        const v = evaluator.runOnOwnStack(body, want, def) catch |err| switch (err) {
+        return evaluator.runOnOwnStack(body, want, def) catch |err| switch (err) {
             error.EvaluationFailed => {
                 self.failures += 1;
-                return;
+                return null;
             },
             error.OutOfMemory => return error.OutOfMemory,
-        };
-        // Before the site changes: for a const, `body` is the site.
-        try self.forced.append(self.checker.messageArena(), body.*);
-        site.kind = switch (v) {
-            .unit => .{ .block = &.{} },
-            .int => |i| .{ .constant = .{ .type_name = primitiveName(i.ty), .value = .{ .int = @intCast(i.v) } } },
-            .float => |f| .{ .constant = .{ .type_name = primitiveName(f.ty), .value = .{ .float = f.v } } },
-            .boolean => |b| .{ .constant = .{ .type_name = "Bool", .value = .{ .bool = b } } },
-            .variant => |e| .{ .constant = .{ .type_name = try self.keep.dupe(u8, e.enum_name), .value = .{ .variant = .{ .name = e.name, .value = e.value } } } },
         };
     }
 
@@ -771,7 +1143,7 @@ const Folder = struct {
 
     fn expr(self: *Folder, e: *ast.Expr) Error!void {
         switch (e.kind) {
-            .int, .float, .string, .bool, .constant => {},
+            .int, .float, .string, .bool, .constant, .type_value => {},
             .comptime_expr => |c| {
                 self.found = true;
                 if (self.scan) return;
@@ -787,9 +1159,7 @@ const Folder = struct {
                         if (context.findConst(f.name)) |def| {
                             self.use(e, def);
                         } else if (context.is_compiler and self.forcing == 0 and !self.scan) {
-                            self.failures += 1;
-                            const message = try std.fmt.allocPrint(self.checker.messageArena(), "'{s}.{s}' runs only at compile time; call it inside 'comptime'", .{ f.base.kind.ident, f.name });
-                            try self.checker.diagnostics.err(self.checker.allocator, e.span, message);
+                            try self.report(e.span, "'{s}.{s}' runs only at compile time; call it inside 'comptime'", .{ f.base.kind.ident, f.name });
                         }
                         return;
                     }
@@ -797,6 +1167,12 @@ const Folder = struct {
                 try self.expr(f.base);
             },
             .call => |c| {
+                if (ast.rootName(c.callee)) |root| if (!self.hidden(root)) {
+                    if (self.checker.templateNamed(c.callee)) |template| {
+                        self.found = true;
+                        if (!self.scan) return self.templateCall(e, template);
+                    }
+                };
                 try self.expr(c.callee);
                 for (c.args) |*a| try self.expr(a);
             },
@@ -823,11 +1199,7 @@ const Folder = struct {
                 for (m.arms) |*arm| {
                     const mark = self.names.items.len;
                     defer self.names.shrinkRetainingCapacity(mark);
-                    switch (arm.pattern.kind) {
-                        .binding => |name| try self.names.append(self.arena, name),
-                        .wrap_pattern => |p| if (p.binding) |name| try self.names.append(self.arena, name),
-                        else => {},
-                    }
+                    try self.bindPattern(&arm.pattern);
                     if (arm.guard) |g| try self.expr(g);
                     try self.expr(arm.body);
                 }
@@ -869,7 +1241,7 @@ fn foldForTest(arena: std.mem.Allocator, source: []const u8, limits: Limits, mod
     var checker = Checker.init(std.testing.allocator);
     defer checker.deinit();
     try checker.checkModule(module);
-    if (!checker.diagnostics.hasErrors()) _ = try foldModule(&checker, module, limits);
+    if (!checker.diagnostics.hasErrors() and try foldModule(&checker, module, limits)) try finish(&checker, module);
     for (checker.diagnostics.list.items) |d| if (d.level == .err) return try arena.dupe(u8, d.message);
     return null;
 }
@@ -938,4 +1310,82 @@ test "integers wrap only where the runtime does" {
     try expectFold("fn f(copy a: Int8, copy b: Int8) -> Int8 { return a / b } const A = f(-128, -1)", .{}, "integer division: result out of range for Int8");
     try expectFold("fn f(copy a: Int8, copy b: Int) -> Int8 { return a << b } const A = f(127, 7)", .{}, null);
     try expectFold("fn f(copy a: Int8, copy b: Int) -> Int8 { return a << b } const A = f(1, 8)", .{}, "shift count must be in 0..7, found 8");
+}
+
+test "equal compile-time arguments share one instance" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var module: ast.Module = undefined;
+    const source =
+        \\fn id(comptime copy T: Type, copy v: T) -> T { return v }
+        \\fn add(comptime copy n: Int, copy v: Int) -> Int { return v + n }
+        \\fn main() -> Int { return id(Int, 1) + id(Int, 2) + add(3, 4) + add(1 + 2, 5) + add(4, 6) }
+    ;
+    try std.testing.expectEqual(null, try foldForTest(arena.allocator(), source, .{}, &module));
+    // `main`, `id(Int)`, `add(3)` and `add(4)`; both templates are gone.
+    try std.testing.expectEqual(4, module.items.len);
+    for (module.items) |item| {
+        const def = item.kind.fn_def;
+        try std.testing.expect(!generic.isTemplate(&def));
+        if (def.instance != null) try std.testing.expectEqual(1, def.params.len);
+    }
+    try std.testing.expectEqualStrings("id(Int)", module.items[1].kind.fn_def.instance.?.label);
+}
+
+test "zeros of different sign get different instances" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var module: ast.Module = undefined;
+    const source =
+        \\fn f(comptime copy z: Float) -> Float { return 1.0 / z }
+        \\fn main() -> Bool { return f(0.0) == f(-0.0) }
+    ;
+    try std.testing.expectEqual(null, try foldForTest(arena.allocator(), source, .{}, &module));
+    try std.testing.expectEqual(3, module.items.len);
+}
+
+test "instance limits accept N and refuse N + 1" {
+    const chain =
+        \\fn down(comptime copy n: Int) -> Int {
+        \\    if n == 0 { return 0 }
+        \\    return down(n - 1)
+        \\}
+        \\fn main() -> Int { return down(3) }
+    ;
+    // Four instances, down(3) to down(0), each asking for the next.
+    const cases = [_]struct { limits: Limits, message: ?[]const u8 }{
+        .{ .limits = .{ .instance_depth = 4 }, .message = null },
+        .{ .limits = .{ .instance_depth = 3 }, .message = "'down(0)' needs more than 3 nested instances" },
+        .{ .limits = .{ .instances = 4 }, .message = null },
+        .{ .limits = .{ .instances = 3 }, .message = "this module needs more than 3 instances" },
+    };
+    for (cases) |case| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        var module: ast.Module = undefined;
+        const message = try foldForTest(arena.allocator(), chain, case.limits, &module);
+        if (case.message) |want| {
+            try std.testing.expectEqualStrings(want, message orelse return error.TestExpectedAnError);
+        } else try std.testing.expectEqual(null, message);
+    }
+}
+
+test "only the branch an instance selects is checked" {
+    const template =
+        \\struct P { x: Int }
+        \\fn get(comptime copy T: Type, copy v: T) -> Int { return if T == P { v.x } else { 0 } }
+    ;
+    const cases = [_]struct { main: []const u8, message: ?[]const u8 }{
+        .{ .main = "fn main() -> Int { return get(P, P { x: 1 }) + get(Bool, true) }", .message = null },
+        // The same body without the comparison to select on is refused.
+        .{ .main = "fn bad(comptime copy T: Type, copy v: T) -> Int { return v.x } fn main() -> Int { return bad(Bool, true) }", .message = "" },
+    };
+    for (cases) |case| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        var module: ast.Module = undefined;
+        const source = try std.mem.concat(arena.allocator(), u8, &.{ template, "\n", case.main });
+        const message = try foldForTest(arena.allocator(), source, .{}, &module);
+        try std.testing.expectEqual(case.message == null, message == null);
+    }
 }
