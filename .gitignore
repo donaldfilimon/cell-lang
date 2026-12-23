@@ -12,3 +12,53 @@ zig-out/
 # abbey and wdbx track zero .agents files; abi tracks them because it OWNS the
 # sync mechanism, which is a different situation.
 .agents/
+
+# ── Repository hygiene (updated 2026-12-23) ──
+# OS and editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+# Local scratch, agent sessions and disposable evidence
+.work/
+**/.work/
+.cache/
+*.tmp
+*.profraw
+*.profdata
+# Zig build output
+.zig-cache/
+.zig/
+zig-cache/
+zig-out/
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pytype/
+# Environment files and local secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.p8
+*.secret
+
+/*.log
+# Local agent/tool state
+.remember/
+.ralph/
+swift/.build/
+swift/.swiftpm/
